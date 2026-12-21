@@ -4,7 +4,7 @@ A Windows tray and macOS menu bar app that reminds you to stand up, look into th
 
 Windows 托盘和 macOS 菜单栏小工具，提醒你起身走动、远眺和喝水。
 
-**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/v1.0.0)** · **[macOS 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)** · [macOS 使用与构建说明](macos/README.md)
+**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/v1.0.0)** · **[macOS 免费安装指南](macos/README.md)** · [macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)
 
 ## Windows 下载与使用
 

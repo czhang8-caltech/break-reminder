@@ -2,20 +2,23 @@
 
 原生 AppKit 菜单栏工具。默认工作 50 分钟、休息 3 分钟。到点在当前接入的显示器上显示同一个倒计时，提示起身走动、远眺 20 秒和喝水。
 
-## 下载
+## 免费安装（推荐）
 
-从 [macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0) 选择 Apple 芯片（arm64）或 Intel（x64）的压缩包。解压后将应用放进「应用程序」。发布包是 ad hoc 签名的预览版，尚未使用 Developer ID 签名或完成 Apple 公证。如果系统阻止运行，可以用下面的步骤在自己的 Mac 上构建。
+使用 macOS 14.2 或新版。你可以用免费的 Apple Command Line Tools 在自己的 Mac 上生成应用。这个方式适合个人使用和朋友试用，无需加入付费 Apple Developer Program。
 
-## 生成应用
+1. **安装工具。** 如果已有 Xcode 或 Apple Command Line Tools，且其中的 macOS SDK 是 14.2 或新版，可直接进行下一步。否则在「终端」运行 `xcode-select --install`，完成系统弹出的安装步骤。 [Apple 工具安装说明](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
+2. **下载并解压源码。** 点 [下载源码 ZIP](https://github.com/czhang8-caltech/break-reminder/archive/refs/heads/main.zip)，解压后找到 `break-reminder-main` 里的 `macos` 文件夹。
+3. **生成并打开应用。** 在终端进入 `macos` 文件夹，运行下面的命令。如果源码解压在「下载」目录，可以直接复制第一行。如果文件夹在别处，在终端输入 `cd `（末尾留一个空格），把 `macos` 文件夹拖进去，再按回车。
 
-在运行 macOS 14.2 或更新版本的 Mac 上解压。需要已安装 Apple Command Line Tools 或 Xcode，且所选 macOS SDK 版本为 14.2 或更新。在此目录的终端运行以下命令。
+   ```bash
+   cd "$HOME/Downloads/break-reminder-main/macos"
+   bash Build.command
+   open "build/Break Reminder.app"
+   ```
 
-```bash
-bash Build.command
-open "build/Break Reminder.app"
-```
+脚本自动选择当前 Mac 的架构。之后可把 `build` 文件夹中的 `Break Reminder.app` 拖到「应用程序」，以后从那里打开。如果想登录时启动，可从菜单栏的「设置」启用，并在 macOS「登录项」中确认状态。
 
-脚本生成适用于当前 Mac 架构的 `.app`，执行本机 ad hoc 签名校验。可以把生成的应用放到「应用程序」后再打开。如果想让它登录时启动，可从菜单栏图标的「设置」启用，并在 macOS「登录项」中确认状态。
+[macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)也提供 Apple 芯片和 Intel 的预编译预览包。预编译包采用 ad hoc 签名，尚未进行 Developer ID 签名或 Apple 公证。从源码本机构建是本项目推荐的安装方式。
 
 ## 使用
 
