@@ -1,0 +1,415 @@
+﻿using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Windows.Forms;
+
+namespace BreakReminder
+{
+    internal enum ChallengeMode { Mixed, Digits, Quiz, Vocabulary, Poetry }
+
+    internal static class DeferralChallenge
+    {
+        private static readonly Random Random = new Random();
+        private static readonly ChallengeMode[] MixedModes =
+        {
+            ChallengeMode.Digits, ChallengeMode.Quiz, ChallengeMode.Vocabulary, ChallengeMode.Poetry
+        };
+
+        private static readonly Question[] QuizQuestions =
+        {
+            new Question("章鱼有几颗心脏？", "三颗", "一颗", "两颗"),
+            new Question("太阳系最大的行星是哪一颗？", "木星", "土星", "海王星"),
+            new Question("哪种哺乳动物能主动飞行？", "蝙蝠", "飞鼠", "蜜袋鼯"),
+            new Question("彩虹的外缘通常是什么颜色？（主虹）", "红色", "紫色", "黄色"),
+            new Question("毛泽东在哪首词里描绘了橘子洲一带的湘江秋景？",
+                "《沁园春·长沙》", "《西江月·井冈山》", "《浪淘沙·北戴河》"),
+            new Question("毛泽东写娄山关战役时，用的是哪个词牌？", "忆秦娥", "清平乐", "念奴娇"),
+            new Question("毛泽东写《卜算子·咏梅》时，借同题词回应了哪位宋代词人？", "陆游", "苏轼", "辛弃疾")
+        };
+
+        private static readonly Question[] VocabularyQuestions =
+        {
+            new Question("哪个词最接近 vivid 的意思？", "生动的", "安静的", "迟钝的"),
+            new Question("哪个词最接近 concise 的意思？", "简明的", "犹豫的", "热闹的"),
+            new Question("哪个词最接近 resilient 的意思？", "能从挫折中恢复的", "容易分心的", "很有耐心的"),
+            new Question("哪个词最接近 subtle 的意思？", "微妙的", "猛烈的", "多余的")
+        };
+
+        private static readonly Poem[] Poems =
+        {
+            new Poem("《诗经·郑风·风雨》", "风雨如晦", "風雨如晦", "鸡鸣不已", "雞鳴不已",
+                "风雨让白昼暗如夜，鸡啼仍一声接一声。"),
+            new Poem("《诗经·秦风·蒹葭》第二章", "溯洄从之", "溯洄從之", "道阻且跻", "道阻且躋",
+                "沿着河逆流去追寻那人，道路既难走又陡峭。"),
+            new Poem("汉乐府·古辞《饮马长城窟行》", "客从远方来", "客從遠方來", "遗我双鲤鱼", "遺我雙鯉魚",
+                "远方来客送来一对鲤鱼，诗中借它引出藏在其中的书信。"),
+            new Poem("乐府古辞《十五从军征》", "兔从狗窦入", "兔從狗竇入", "雉从梁上飞", "雉從梁上飛",
+                "兔子钻进狗洞，野鸡从梁上飞起。老兵还乡，只见家园荒废。"),
+            new Poem("唐·王维《终南别业》", "行到水穷处", "行到水窮處", "坐看云起时", "坐看雲起時",
+                "走到溪水尽头，便坐下来，闲看山间云气升起。"),
+            new Poem("唐·杜甫《旅夜书怀》", "星垂平野阔", "星垂平野闊", "月涌大江流", "月湧大江流",
+                "旷野无际，星辰仿佛垂到地平线；月影随江水翻涌。"),
+            new Poem("宋·陆游《临安春雨初霁》", "小楼一夜听春雨", "小樓一夜聽春雨", "深巷明朝卖杏花", "深巷明朝賣杏花",
+                "在小楼听了一夜春雨，料想清晨深巷里便会有人卖杏花。"),
+            new Poem("宋·李清照《声声慢》", "梧桐更兼细雨", "梧桐更兼細雨", "到黄昏、点点滴滴", "到黃昏點點滴滴",
+                "细雨打在梧桐叶上，直到黄昏还滴个不停。"),
+            new Poem("宋·辛弃疾《菩萨蛮·书江西造口壁》", "青山遮不住", "青山遮不住", "毕竟东流去", "畢竟東流去",
+                "重重青山挡不住江水，江水终究向东奔流。"),
+            new Poem("元·白朴《天净沙·秋》", "孤村落日残霞", "孤村落日殘霞", "轻烟老树寒鸦", "輕煙老樹寒鴉",
+                "夕阳余霞照着孤村，淡烟与老树寒鸦相映，点出清冷秋意。"),
+            new Poem("元·张养浩《山坡羊·潼关怀古》", "峰峦如聚", "峰巒如聚", "波涛如怒", "波濤如怒",
+                "群峰仿佛从四面聚拢，关下的黄河翻涌如怒。"),
+            new Poem("明·于谦《石灰吟》", "千锤万凿出深山", "千錘萬鑿出深山", "烈火焚烧若等闲", "烈火焚燒若等閒",
+                "石灰石经反复敲凿出山，又经历烈火烧炼。诗人借此写坚守操节。"),
+            new Poem("明·杨慎《临江仙》", "滚滚长江东逝水", "滾滾長江東逝水", "浪花淘尽英雄", "浪花淘盡英雄",
+                "长江奔流不息，昔日英雄也在岁月的推移中相继远去。"),
+            new Poem("清·龚自珍《己亥杂诗》其五", "浩荡离愁白日斜", "浩蕩離愁白日斜", "吟鞭东指即天涯", "吟鞭東指即天涯",
+                "夕阳中满怀离愁，扬鞭东去，身后京城已仿佛远隔天涯。"),
+            new Poem("清·赵翼《论诗五首》其二", "江山代有才人出", "江山代有才人出", "各领风骚数百年", "各領風騷數百年",
+                "每个时代都会出现才华出众的人，有各自引领文坛的作品。")
+        };
+
+        public static Round Pick(ChallengeMode mode)
+        {
+            if (mode == ChallengeMode.Mixed) mode = MixedModes[Random.Next(MixedModes.Length)];
+            switch (mode)
+            {
+                case ChallengeMode.Digits:
+                    var digits = Random.Next(1000000).ToString("D6", CultureInfo.InvariantCulture);
+                    return new Round(mode, string.Join("  ", digits.Select(digit => digit.ToString())), digits);
+                case ChallengeMode.Quiz:
+                case ChallengeMode.Vocabulary:
+                    var questions = mode == ChallengeMode.Quiz ? QuizQuestions : VocabularyQuestions;
+                    var question = questions[Random.Next(questions.Length)];
+                    return new Round(mode, question.Prompt, question.Answer,
+                        options: question.Options.OrderBy(option => Random.Next()).ToArray());
+                case ChallengeMode.Poetry:
+                    var poem = Poems[Random.Next(Poems.Length)];
+                    var recallFirstLine = Random.Next(2) == 0;
+                    return new Round(mode, poem.Source,
+                        recallFirstLine ? poem.FirstLine : poem.Answer,
+                        alternateAnswer: recallFirstLine ? poem.TraditionalFirstLine : poem.TraditionalAnswer,
+                        poem: poem, recallFirstLine: recallFirstLine);
+                default:
+                    throw new ArgumentOutOfRangeException("mode");
+            }
+        }
+
+        public static bool TryComplete(IWin32Window owner, ChallengeMode mode, Action<Form> register = null)
+        {
+            return TryComplete(owner, Pick(mode), register);
+        }
+
+        public static bool TryComplete(IWin32Window owner, Round round, Action<Form> register = null,
+            bool practice = false, Func<bool> onEmergency = null, Action<bool> onFirstQuizAnswer = null)
+        {
+            if (round == null) throw new ArgumentNullException("round");
+            using (var dialog = new ChallengeForm(round, practice, onEmergency, onFirstQuizAnswer))
+            {
+                if (owner == null) dialog.StartPosition = FormStartPosition.CenterScreen;
+                if (register != null) register(dialog);
+                return dialog.ShowDialog(owner) == DialogResult.OK;
+            }
+        }
+
+        internal sealed class Round
+        {
+            public ChallengeMode Mode { get; private set; }
+            public string Preview { get; private set; }
+            internal readonly string Answer;
+            internal readonly string AlternateAnswer;
+            internal readonly string[] Options;
+            internal readonly Poem Poem;
+            internal readonly bool RecallFirstLine;
+
+            internal Round(ChallengeMode mode, string preview, string answer, string[] options = null,
+                string alternateAnswer = null, Poem poem = null, bool recallFirstLine = false)
+            {
+                Mode = mode;
+                Preview = preview;
+                Answer = answer;
+                Options = options;
+                AlternateAnswer = alternateAnswer;
+                Poem = poem;
+                RecallFirstLine = recallFirstLine;
+            }
+        }
+
+        private sealed class Question
+        {
+            public readonly string Prompt;
+            public readonly string Answer;
+            public readonly string[] Options;
+
+            public Question(string prompt, string answer, string other1, string other2)
+            {
+                Prompt = prompt;
+                Answer = answer;
+                Options = new[] { answer, other1, other2 };
+            }
+        }
+
+        internal sealed class Poem
+        {
+            public readonly string Source;
+            public readonly string FirstLine;
+            public readonly string TraditionalFirstLine;
+            public readonly string Answer;
+            public readonly string TraditionalAnswer;
+            public readonly string Explanation;
+
+            public Poem(string source, string firstLine, string traditionalFirstLine, string answer, string traditionalAnswer,
+                string explanation)
+            {
+                Source = source;
+                FirstLine = firstLine;
+                TraditionalFirstLine = traditionalFirstLine;
+                Answer = answer;
+                TraditionalAnswer = traditionalAnswer;
+                Explanation = explanation;
+            }
+        }
+
+        private sealed class ChallengeForm : Form
+        {
+            private const int ReadingSeconds = 15;
+            private const string EmergencyUnavailable = "今日紧急退出额度已用完";
+            private readonly Font promptFont;
+            private readonly Font digitsFont;
+            private readonly Label prompt;
+            private readonly Label detail;
+            private readonly Label status;
+            private readonly TextBox input;
+            private readonly ComboBox options;
+            private readonly Button submit;
+            private readonly Button cancel;
+            private readonly Timer readTimer = new Timer { Interval = 100 };
+            private readonly Stopwatch reading = new Stopwatch();
+            private readonly string answer;
+            private readonly string alternateAnswer;
+            private readonly Poem poem;
+            private readonly bool recallFirstLine;
+            private readonly bool practice;
+            private readonly Func<bool> onEmergency;
+            private readonly bool choiceAnswer;
+            private readonly Action<bool> onFirstQuizAnswer;
+            private bool firstQuizAnswerReported;
+            private bool reviewingPoem;
+            private bool emergencyUnavailable;
+
+            public ChallengeForm(Round round, bool practice, Func<bool> onEmergency, Action<bool> onFirstQuizAnswer)
+            {
+                var mode = round.Mode;
+                answer = round.Answer;
+                alternateAnswer = round.AlternateAnswer;
+                poem = round.Poem;
+                recallFirstLine = round.RecallFirstLine;
+                this.practice = practice;
+                this.onEmergency = onEmergency;
+                choiceAnswer = mode == ChallengeMode.Quiz || mode == ChallengeMode.Vocabulary;
+                this.onFirstQuizAnswer = mode == ChallengeMode.Quiz ? onFirstQuizAnswer : null;
+
+                SuspendLayout();
+                Text = practice ? "休息挑战" : "延期挑战";
+                AutoScaleDimensions = new SizeF(96, 96);
+                AutoScaleMode = AutoScaleMode.Dpi;
+                ClientSize = new Size(410, 296);
+                StartPosition = FormStartPosition.CenterParent;
+                FormBorderStyle = FormBorderStyle.FixedDialog;
+                ShowInTaskbar = false;
+                MaximizeBox = false;
+                MinimizeBox = false;
+
+                prompt = MakeLabel(18, 46);
+                detail = MakeLabel(69, 97);
+                status = MakeLabel(209, 29);
+                input = new TextBox { MaxLength = 48, TabIndex = 0, AccessibleName = "作答" };
+                input.SetBounds(16, 173, 378, 26);
+                options = new ComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    TabIndex = 0,
+                    AccessibleName = "选择答案"
+                };
+                options.SetBounds(16, 173, 378, 26);
+                submit = new Button { Text = practice ? "完成" : "确认", TabIndex = 1 };
+                submit.SetBounds(188, 248, 100, 32);
+                submit.Click += Submit;
+                cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, TabIndex = 2 };
+                cancel.SetBounds(294, 248, 100, 32);
+                AcceptButton = submit;
+                CancelButton = cancel;
+                Controls.AddRange(new Control[] { prompt, detail, input, options, status, submit, cancel });
+
+                input.Visible = mode == ChallengeMode.Digits;
+                options.Visible = choiceAnswer;
+                switch (mode)
+                {
+                    case ChallengeMode.Digits:
+                        prompt.Text = "请输入下方的 6 位数字。";
+                        detail.Text = round.Preview;
+                        ActiveControl = input;
+                        break;
+                    case ChallengeMode.Quiz:
+                    case ChallengeMode.Vocabulary:
+                        prompt.Text = round.Preview;
+                        options.Items.AddRange(round.Options);
+                        ActiveControl = options;
+                        break;
+                    case ChallengeMode.Poetry:
+                        prompt.Text = "先读这两句。15 秒后，会请你补写其中一句。";
+                        ShowPoem();
+                        status.Text = "阅读时间还有 15 秒";
+                        submit.Enabled = false;
+                        readTimer.Tick += UpdateReading;
+                        Shown += StartReading;
+                        ActiveControl = cancel;
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException("mode");
+                }
+                ReminderTheme.Apply(this, submit);
+                promptFont = new Font(Font.FontFamily, 12f, FontStyle.Bold);
+                prompt.Font = promptFont;
+                if (!SystemInformation.HighContrast)
+                {
+                    status.ForeColor = ReminderTheme.Muted;
+                    if (mode == ChallengeMode.Digits || mode == ChallengeMode.Poetry)
+                        detail.BackColor = ReminderTheme.Surface;
+                }
+                if (mode == ChallengeMode.Digits)
+                {
+                    digitsFont = new Font("Consolas", 27f, FontStyle.Bold);
+                    detail.Font = digitsFont;
+                    detail.TextAlign = ContentAlignment.MiddleCenter;
+                }
+                else if (mode == ChallengeMode.Poetry)
+                {
+                    detail.Padding = new Padding(10, 7, 6, 0);
+                }
+                ResumeLayout(false);
+            }
+
+            private static Label MakeLabel(int top, int height)
+            {
+                var label = new Label { UseMnemonic = false };
+                label.SetBounds(16, top, 378, height);
+                return label;
+            }
+
+            private void StartReading(object sender, EventArgs e)
+            {
+                reading.Start();
+                readTimer.Start();
+            }
+
+            private void UpdateReading(object sender, EventArgs e)
+            {
+                var secondsLeft = (int)Math.Ceiling(ReadingSeconds - reading.Elapsed.TotalSeconds);
+                if (secondsLeft > 0)
+                {
+                    status.Text = string.Format("阅读时间还有 {0} 秒", secondsLeft);
+                    if (emergencyUnavailable) status.Text += " · " + EmergencyUnavailable;
+                    return;
+                }
+
+                readTimer.Stop();
+                reading.Stop();
+                prompt.Text = recallFirstLine ? "请补写上句。" : "请补写下句。";
+                detail.Text = (recallFirstLine ? "＿＿＿＿＿，\r\n" + poem.Answer :
+                    poem.FirstLine + "，\r\n＿＿＿＿＿") + "\r\n" + poem.Source;
+                status.Text = emergencyUnavailable ? EmergencyUnavailable : "";
+                input.Visible = true;
+                submit.Enabled = true;
+                input.Focus();
+            }
+
+            private void ShowPoem()
+            {
+                detail.Text = poem.FirstLine + "，" + poem.Answer + "。\r\n" +
+                    poem.Source + "\r\n\r\n" + poem.Explanation;
+            }
+
+            private void Submit(object sender, EventArgs e)
+            {
+                if (reviewingPoem)
+                {
+                    DialogResult = DialogResult.OK;
+                    return;
+                }
+
+                string entered = choiceAnswer ? options.Text : NormalizeAnswer(input.Text);
+                string expected = poem == null ? answer : NormalizeAnswer(answer);
+                bool correct = entered == expected || (poem != null && entered == NormalizeAnswer(alternateAnswer));
+                if (onFirstQuizAnswer != null && !firstQuizAnswerReported && !string.IsNullOrWhiteSpace(entered))
+                {
+                    firstQuizAnswerReported = true;
+                    onFirstQuizAnswer(correct);
+                }
+                if (!correct)
+                {
+                    status.Text = choiceAnswer && options.SelectedIndex < 0
+                        ? "请选择一个答案。"
+                        : "答案不正确，请再试一次。";
+                    if (input.Visible)
+                    {
+                        input.Focus();
+                        input.SelectAll();
+                    }
+                    return;
+                }
+
+                if (poem == null)
+                {
+                    DialogResult = DialogResult.OK;
+                    return;
+                }
+
+                reviewingPoem = true;
+                prompt.Text = "答对了";
+                ShowPoem();
+                status.Text = "";
+                input.Visible = false;
+                if (!practice) submit.Text = "继续延期";
+                submit.Focus();
+            }
+
+            protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+            {
+                if (keyData == Keys.Escape && onEmergency != null)
+                {
+                    if (!onEmergency())
+                    {
+                        emergencyUnavailable = true;
+                        status.Text = EmergencyUnavailable;
+                    }
+                    return true;
+                }
+                return base.ProcessCmdKey(ref message, keyData);
+            }
+
+            private static string NormalizeAnswer(string value)
+            {
+                // A partially composed or malformed input can be corrected and resubmitted.
+                try { value = value.Normalize(NormalizationForm.FormKC); }
+                catch (ArgumentException) { return ""; }
+                return new string(value.Where(character =>
+                    !char.IsWhiteSpace(character) && !char.IsPunctuation(character)).ToArray());
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    readTimer.Dispose();
+                    if (promptFont != null) promptFont.Dispose();
+                    if (digitsFont != null) digitsFont.Dispose();
+                }
+                base.Dispose(disposing);
+            }
+        }
+    }
+}

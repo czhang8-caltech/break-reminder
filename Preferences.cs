@@ -10,10 +10,15 @@ namespace BreakReminder
         public const int MaxWorkMinutes = 180;
         public const int MaxRestMinutes = 30;
         public const int MaxIdleMinutes = 30;
+        public const int MaxEmergencyDailyLimit = 10;
+        public const int MaxCupMilliliters = 3000;
         public int WorkMinutes = 50;
         public int RestMinutes = 3;
         public int IdleMinutes = 5;
-        public bool PauseForDevices = true;
+        public int EmergencyDailyLimit = 3;
+        public ChallengeMode Challenge = ChallengeMode.Mixed;
+        public bool TrackActivity = true;
+        public int CupMilliliters;
 
         private static readonly string DefaultFile = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -34,9 +39,17 @@ namespace BreakReminder
                     preferences.WorkMinutes = ReadMinutes(reader.GetAttribute("workMinutes"), 50, MaxWorkMinutes);
                     preferences.RestMinutes = ReadMinutes(reader.GetAttribute("restMinutes"), 3, MaxRestMinutes);
                     preferences.IdleMinutes = ReadMinutes(reader.GetAttribute("idleMinutes"), 5, MaxIdleMinutes, 0);
-                    bool autoPause;
-                    if (bool.TryParse(reader.GetAttribute("pauseForDevices"), out autoPause))
-                        preferences.PauseForDevices = autoPause;
+                    bool enabled;
+                    preferences.EmergencyDailyLimit = ReadMinutes(reader.GetAttribute("emergencyDailyLimit"),
+                        3, MaxEmergencyDailyLimit, 0);
+                    if (bool.TryParse(reader.GetAttribute("trackActivity"), out enabled))
+                        preferences.TrackActivity = enabled;
+                    ChallengeMode challenge;
+                    if (Enum.TryParse(reader.GetAttribute("challenge"), out challenge) &&
+                        Enum.IsDefined(typeof(ChallengeMode), challenge))
+                        preferences.Challenge = challenge;
+                    preferences.CupMilliliters = ReadMinutes(reader.GetAttribute("cupMilliliters"),
+                        0, MaxCupMilliliters, 0);
                 }
             }
             catch (IOException) { }
@@ -59,7 +72,10 @@ namespace BreakReminder
                     writer.WriteAttributeString("workMinutes", XmlConvert.ToString(WorkMinutes));
                     writer.WriteAttributeString("restMinutes", XmlConvert.ToString(RestMinutes));
                     writer.WriteAttributeString("idleMinutes", XmlConvert.ToString(IdleMinutes));
-                    writer.WriteAttributeString("pauseForDevices", XmlConvert.ToString(PauseForDevices));
+                    writer.WriteAttributeString("emergencyDailyLimit", XmlConvert.ToString(EmergencyDailyLimit));
+                    writer.WriteAttributeString("challenge", Challenge.ToString());
+                    writer.WriteAttributeString("trackActivity", XmlConvert.ToString(TrackActivity));
+                    writer.WriteAttributeString("cupMilliliters", XmlConvert.ToString(CupMilliliters));
                     writer.WriteEndElement();
                 }
                 if (File.Exists(fileName))

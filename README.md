@@ -4,11 +4,11 @@ A Windows tray and macOS menu bar app that reminds you to stand up, look into th
 
 Windows 托盘和 macOS 菜单栏小工具，提醒你起身走动、远眺和喝水。
 
-**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/v1.0.0)** · **[macOS 免费安装指南](macos/README.md)** · [macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)
+**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/v1.3.0)** · **[macOS 免费安装指南](macos/README.md)** · [macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)
 
 ## Windows 下载与使用
 
-**[下载 Windows 版](https://github.com/czhang8-caltech/break-reminder/releases/latest)**。在 Release 的 **Assets** 里下载 `BreakReminder.exe` 并运行。支持 Windows 10/11 与 .NET Framework 4.8。程序可以直接运行，也可在托盘设置里选择登录 Windows 后启动。
+**[下载 Windows 版](https://github.com/czhang8-caltech/break-reminder/releases/latest)**。在 Release 的 **Assets** 里下载 `BreakReminder.exe` 并运行。支持 Windows 10/11 与 .NET Framework 4.8。升级时先从托盘退出旧版。新版会读取原来的本地活动记录和设置。
 
 右键任务栏通知区域的「起身休息」图标（也可能藏在 `^` 菜单里），选「立即休息」可预览多屏效果，选「设置」可调整以下选项。
 
@@ -16,13 +16,15 @@ Windows 托盘和 macOS 菜单栏小工具，提醒你起身走动、远眺和�
 | --- | --- |
 | 工作与休息 | 工作 50 分钟，休息 3 分钟。时间可分别调整。 |
 | 无操作时暂停 | 键鼠连续 5 分钟无操作后暂停工作计时，再次输入时继续。可调节或关闭。休息倒计时照常运行。 |
-| 设备使用时暂停 | 摄像头或麦克风使用时暂停。两者空闲约 8 秒，且键鼠计时未暂停时恢复。纯收听会议可能无法检测，可以手动暂停一小时。 |
-| 全屏提醒 | 任一屏可结束本次休息或稍后 5 分钟。全屏页有焦点时可按 `Esc` 结束。 |
+| 会议优先 | 摄像头或麦克风在用、检测不到状态或读数过期时暂缓提醒。每次全屏前等待触发后的两次空闲读数。设备开始使用时收起已显示的提醒。纯旁听会议可以用托盘「暂停至手动恢复」。 |
+| 推迟与答题 | 休息时可做一道挑战，答对后可继续休息、再来一题，或使用一次普通推迟。每轮有 3 次普通推迟，都需要先做题。`Esc` 的紧急额度单独计数，默认每天 3 次。 |
+| Quiz 连胜 | 趣味问答按第一次提交计当前和最高连胜。首答错误会重置当前连胜。 |
+| 活动记录 | 记录窗可拖边缩放，内容长时滚动。托盘支持日、周、月回顾和随时补记。杯子容量在本机设置。 |
 
-程序仅读取 Windows 最后一次输入时间和设备占用状态，无需开启设备、读取音视频或联网。本地设置保存在 `%LOCALAPPDATA%\BreakReminder\settings.xml`。Windows 可能对未签名的下载显示安全提示。发布页附有文件的 SHA-256。
+程序仅读取 Windows 最后一次输入时间和设备占用状态，无需开启设备、读取音视频或联网。设置和活动记录保存在 `%LOCALAPPDATA%\BreakReminder`，原有 `activity.xml` 仍可直接使用。Windows 可能对未签名的下载显示安全提示。发布页附有文件的 SHA-256。
 
 ## Windows 构建与验证
 
-在命令提示符中运行 `Build.cmd`，生成 `bin\BreakReminder.exe`。使用 Windows 自带的 .NET Framework C# 编译器，无需安装第三方依赖。运行 `Build.cmd verify` 可检查计时、键鼠空闲、设置和隐藏窗口的多屏几何。
+在命令提示符中运行 `Build.cmd`，生成 `bin\BreakReminder.exe`。使用 Windows 自带的 .NET Framework C# 编译器，无需安装第三方依赖。运行 `Build.cmd verify` 可用隔离数据和隐藏窗口检查设备占用、检测不确定与过期、提醒前复查、额度、活动统计和多屏布局。
 
-本版完成了托盘启动、配置读写、空闲检测，以及三屏原生窗口位置校验，包含竖屏和负坐标屏幕。真实通话中的设备切换、可见全屏窗口的堆叠顺序和混合缩放仍需要更多实机测试。欢迎在 Issues 附上系统版本、显示器布局或会议软件，便于复现。
+已测试 1.2 活动记录可由 1.3 读入和追加，且旧条目的用时、备注及饮水容量原样保留。真实通话中的设备切换、可见全屏窗口的堆叠顺序和混合缩放仍需要实机覆盖。欢迎在 Issues 附上系统版本、显示器布局或会议软件，便于复现。

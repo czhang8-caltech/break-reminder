@@ -8,8 +8,8 @@ if not exist "%CSC%" (
     exit /b 1
 )
 if not exist "bin" mkdir "bin"
-set "COMMON=/nologo /warnaserror+ /codepage:65001 /optimize+ /platform:anycpu /win32manifest:app.manifest /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.dll /reference:System.Core.dll"
-set "SOURCES=Program.cs BreakSchedule.cs Preferences.cs OverlayForm.cs SettingsForm.cs MeetingMonitor.cs InputIdle.cs"
+set "COMMON=/nologo /warnaserror+ /codepage:65001 /optimize+ /platform:anycpu /win32manifest:app.manifest /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.dll /reference:System.Xml.Linq.dll /reference:System.Core.dll"
+set "SOURCES=Program.cs BreakSchedule.cs Preferences.cs OverlayForm.cs SettingsForm.cs MeetingMonitor.cs MeetingProtection.cs InputIdle.cs DeferralPolicy.cs EmergencyExitLimit.cs DeferralChallenge.cs QuizStreak.cs ActivityLog.cs DiaryForms.cs ReminderTheme.cs"
 if /i "%~1"=="verify" goto verify
 "%CSC%" %COMMON% /target:winexe /main:BreakReminder.Program /out:bin\BreakReminder.exe %SOURCES%
 exit /b %errorlevel%

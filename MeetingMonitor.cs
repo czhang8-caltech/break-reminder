@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -15,20 +14,24 @@ namespace BreakReminder
         public readonly bool MicrophoneActive;
         public readonly bool CameraAvailable;
         public readonly bool MicrophoneAvailable;
+        public readonly long ObservationStarted;
+        public readonly long LastUnsafeObservation;
 
-        public MeetingStatus(bool? camera, bool? microphone)
+        public MeetingStatus(bool? camera, bool? microphone, long observationStarted = 0, long lastUnsafeObservation = 0)
         {
             CameraActive = camera == true;
             MicrophoneActive = microphone == true;
             CameraAvailable = camera.HasValue;
             MicrophoneAvailable = microphone.HasValue;
+            ObservationStarted = observationStarted;
+            LastUnsafeObservation = lastUnsafeObservation;
         }
     }
 
     internal sealed class MeetingMonitor : IDisposable
     {
         private const string ConsentStore = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\";
-        private const int PollMilliseconds = 1000;
+        private const int PollMilliseconds = 500;
         private readonly object stopLock = new object();
         private ManualResetEvent stop = new ManualResetEvent(false);
         private volatile MeetingStatus current = new MeetingStatus(null, null);
@@ -58,11 +61,20 @@ namespace BreakReminder
             {
                 using (var camera = CameraActivity.TryStart())
                 {
+                    long lastUnsafeObservation = 0;
                     while (!stop.WaitOne(0))
                     {
-                        bool? cameraActive = camera == null ? ReadConsentStore("webcam") : (bool?)camera.Active;
-                        bool? microphoneActive = MicrophoneActivity.Read() ?? ReadConsentStore("microphone");
-                        current = new MeetingStatus(cameraActive, microphoneActive);
+                        long observationStarted = Stopwatch.GetTimestamp();
+                        bool? microphoneActive = MicrophoneActivity.Read();
+                        if (microphoneActive != true && ReadConsentStore("microphone") == true)
+                            microphoneActive = true;
+
+                        bool? cameraConsent = ReadConsentStore("webcam");
+                        bool? cameraActive = camera == null ? cameraConsent : camera.Read();
+                        if (cameraConsent == true) cameraActive = true;
+                        if (cameraActive != false || microphoneActive != false)
+                            lastUnsafeObservation = observationStarted;
+                        current = new MeetingStatus(cameraActive, microphoneActive, observationStarted, lastUnsafeObservation);
 
                         if (stop.WaitOne(PollMilliseconds)) break;
                     }
@@ -87,34 +99,41 @@ namespace BreakReminder
                     if (key == null) return null;
                     // Ignore unfinished records left behind before the current boot.
                     var boot = DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64()).AddMinutes(-1).ToFileTimeUtc();
+                    bool partial = false;
                     foreach (string name in key.GetSubKeyNames())
                     {
                         if (name.Equals("NonPackaged", StringComparison.OrdinalIgnoreCase)) continue;
                         using (RegistryKey app = key.OpenSubKey(name))
                         {
-                            if (IsActiveRecord(app, boot)) return true;
+                            long? start = ReadOpenStart(app, boot);
+                            if (!start.HasValue) partial = true;
+                            else if (start.Value != 0) return true;
                         }
                     }
 
                     using (RegistryKey desktop = key.OpenSubKey("NonPackaged"))
                     {
-                        if (desktop == null) return false;
-                        HashSet<string> running = null;
-                        foreach (string name in desktop.GetSubKeyNames())
+                        foreach (string name in desktop == null ? new string[0] : desktop.GetSubKeyNames())
                         {
+                            long? start;
                             using (RegistryKey app = desktop.OpenSubKey(name))
-                            {
-                                if (!IsActiveRecord(app, boot)) continue;
-                            }
+                                start = ReadOpenStart(app, boot);
 
-                            // A closed desktop app can leave a zero stop time after a crash.
-                            if (running == null) running = RunningProcessNames();
+                            if (!start.HasValue)
+                            {
+                                partial = true;
+                                continue;
+                            }
+                            if (start.Value == 0) continue;
+                            // A process started after the record cannot own that recording.
                             var executable = Path.GetFileNameWithoutExtension(name.Replace('#', '\\'));
-                            if (running.Contains(executable)) return true;
+                            bool? running = HasMatchingProcess(executable, start.Value);
+                            if (running == true) return true;
+                            if (!running.HasValue) partial = true;
                         }
                     }
 
-                    return false;
+                    return partial ? (bool?)null : false;
                 }
             }
             catch (IOException) { return null; }
@@ -125,32 +144,41 @@ namespace BreakReminder
             catch (ArgumentException) { return null; }
         }
 
-        private static bool IsActiveRecord(RegistryKey app, long boot)
+        private static long? ReadOpenStart(RegistryKey app, long boot)
         {
-            if (app == null) return false;
+            if (app == null) return null;
             object start = app.GetValue("LastUsedTimeStart");
+            if (start == null) return 0; // Permission exists, with no recorded use.
+            if (!(start is long) || (long)start < 0) return null;
+            if ((long)start <= boot) return 0;
             object stopTime = app.GetValue("LastUsedTimeStop");
-            return start is long && (long)start > boot && stopTime is long && (long)stopTime == 0;
+            if (!(stopTime is long) || (long)stopTime < 0) return null;
+            return (long)stopTime == 0 ? (long)start : 0;
         }
 
-        private static HashSet<string> RunningProcessNames()
+        private static bool? HasMatchingProcess(string name, long recordingStarted)
         {
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (String.IsNullOrEmpty(name)) return null;
             int session;
             using (Process self = Process.GetCurrentProcess()) session = self.SessionId;
-            foreach (Process process in Process.GetProcesses())
+            bool found = false;
+            bool partial = false;
+            foreach (Process process in Process.GetProcessesByName(name))
             {
                 using (process)
                 {
+                    if (found) continue;
                     try
                     {
-                        if (process.SessionId == session) names.Add(process.ProcessName);
+                        found = process.SessionId == session &&
+                            process.StartTime.ToUniversalTime().ToFileTimeUtc() <= recordingStarted;
                     }
                     catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (System.ComponentModel.Win32Exception) { partial = true; }
                 }
             }
-            return names;
+            if (found) return true;
+            return partial ? (bool?)null : false;
         }
 
         [DllImport("kernel32.dll", ExactSpelling = true)]
@@ -163,7 +191,9 @@ namespace BreakReminder
         private const int Capture = 1;
         private const uint DeviceActive = 1;
         private const uint ClassContextAll = 23;
+        private const int SessionInactive = 0;
         private const int SessionActive = 1;
+        private const int SessionExpired = 2;
 
         public static bool? Read()
         {
@@ -207,19 +237,27 @@ namespace BreakReminder
                 var manager = managerObject as IAudioSessionManager2;
                 if (manager == null || manager.GetSessionEnumerator(out sessions) < 0 || sessions == null) return null;
                 int count;
-                if (sessions.GetCount(out count) < 0) return null;
+                if (sessions.GetCount(out count) < 0 || count < 0) return null;
+                bool partial = false;
                 for (int i = 0; i < count; i++)
                 {
                     IAudioSessionControl session = null;
                     try
                     {
                         int state;
-                        if (sessions.GetSession(i, out session) >= 0 && session != null &&
-                            session.GetState(out state) >= 0 && state == SessionActive) return true;
+                        if (sessions.GetSession(i, out session) < 0 || session == null ||
+                            session.GetState(out state) < 0)
+                        {
+                            partial = true;
+                            continue;
+                        }
+                        if (state == SessionActive) return true;
+                        if (state != SessionInactive && state != SessionExpired) partial = true;
                     }
+                    catch (COMException) { partial = true; }
                     finally { Release(session); }
                 }
-                return false;
+                return partial ? (bool?)null : false;
             }
             catch (COMException) { return null; }
             finally
@@ -285,12 +323,18 @@ namespace BreakReminder
     internal sealed class CameraActivity : IDisposable
     {
         private const uint MediaFoundationVersion = 0x00020070;
+        private const int WarmUpMilliseconds = 800;
         private readonly CameraActivityCallback callback = new CameraActivityCallback();
         private IMFSensorActivityMonitor monitor;
+        private long startedAt;
         private bool initialized;
         private bool started;
 
-        public bool Active { get { return callback.Active; } }
+        public bool? Read()
+        {
+            bool warmedUp = Stopwatch.GetTimestamp() - startedAt >= Stopwatch.Frequency * WarmUpMilliseconds / 1000;
+            return callback.Read(warmedUp);
+        }
 
         public static CameraActivity TryStart()
         {
@@ -303,6 +347,7 @@ namespace BreakReminder
                     camera.monitor != null && camera.monitor.Start() >= 0)
                 {
                     camera.started = true;
+                    camera.startedAt = Stopwatch.GetTimestamp();
                     return camera;
                 }
             }
@@ -360,46 +405,75 @@ namespace BreakReminder
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
     public sealed class CameraActivityCallback : IMFSensorActivitiesReportCallback
     {
-        private volatile bool active;
-        internal bool Active { get { return active; } }
+        private enum ReportState { Waiting, Idle, Active, Unknown }
+        private readonly object reportLock = new object();
+        private volatile ReportState state;
+
+        internal bool? Read(bool warmedUp)
+        {
+            ReportState latest = state;
+            if (latest == ReportState.Active) return true;
+            // Media Foundation can stay silent on a quiet system. An invalid report is distinct.
+            if (!warmedUp || latest == ReportState.Unknown) return null;
+            return false;
+        }
 
         int IMFSensorActivitiesReportCallback.OnActivitiesReport(IMFSensorActivitiesReport report)
         {
-            try
+            lock (reportLock)
             {
-                if (report != null) active = HasStreamingProcess(report);
+                try
+                {
+                    state = report == null ? ReportState.Unknown : ReadReport(report);
+                }
+                catch (COMException) { state = ReportState.Unknown; }
             }
-            catch (COMException) { }
             return 0;
         }
 
-        private static bool HasStreamingProcess(IMFSensorActivitiesReport report)
+        private static ReportState ReadReport(IMFSensorActivitiesReport report)
         {
             uint deviceCount;
-            if (report.GetCount(out deviceCount) < 0) return false;
+            if (report.GetCount(out deviceCount) < 0) return ReportState.Unknown;
+            bool partial = false;
             for (uint d = 0; d < deviceCount; d++)
             {
                 IMFSensorActivityReport device = null;
                 try
                 {
-                    if (report.GetActivityReport(d, out device) < 0 || device == null) continue;
+                    if (report.GetActivityReport(d, out device) < 0 || device == null)
+                    {
+                        partial = true;
+                        continue;
+                    }
                     uint processCount;
-                    if (device.GetProcessCount(out processCount) < 0) continue;
+                    if (device.GetProcessCount(out processCount) < 0)
+                    {
+                        partial = true;
+                        continue;
+                    }
                     for (uint p = 0; p < processCount; p++)
                     {
                         IMFSensorProcessActivity process = null;
                         try
                         {
                             bool streaming;
-                            if (device.GetProcessActivity(p, out process) >= 0 && process != null &&
-                                process.GetStreamingState(out streaming) >= 0 && streaming) return true;
+                            if (device.GetProcessActivity(p, out process) < 0 || process == null ||
+                                process.GetStreamingState(out streaming) < 0)
+                            {
+                                partial = true;
+                                continue;
+                            }
+                            if (streaming) return ReportState.Active;
                         }
-                        finally { if (process != null) Marshal.ReleaseComObject(process); }
+                        catch (COMException) { partial = true; }
+                        finally { if (process != null && Marshal.IsComObject(process)) Marshal.ReleaseComObject(process); }
                     }
                 }
-                finally { if (device != null) Marshal.ReleaseComObject(device); }
+                catch (COMException) { partial = true; }
+                finally { if (device != null && Marshal.IsComObject(device)) Marshal.ReleaseComObject(device); }
             }
-            return false;
+            return partial ? ReportState.Unknown : ReportState.Idle;
         }
     }
 

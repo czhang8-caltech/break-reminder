@@ -12,26 +12,36 @@ namespace BreakReminder
         private static readonly Color Muted = Color.FromArgb(170, 202, 192);
         private static readonly Color Accent = Color.FromArgb(158, 234, 202);
         private readonly bool activate;
-        private readonly Action finish;
+        private readonly bool hasRecord;
+        private readonly Action snooze;
+        private readonly Action emergencyExit;
         private readonly Label title;
         private readonly Label clock;
         private readonly Label instructions;
-        private readonly Label shortcut;
+        private readonly Label preview;
+        private readonly Label deferrals;
+        private readonly Label quizSummary;
         private readonly Panel track;
         private readonly Panel progress;
         private readonly Button later;
-        private readonly Button done;
+        private readonly Button challenge;
+        private readonly Button record;
+        private readonly LinkLabel emergency;
         private Font[] fonts;
         private float scale;
         private double fraction = 1;
+        private bool showLater;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr window);
 
-        public OverlayForm(Rectangle bounds, bool activate, Action snooze, Action finish)
+        public OverlayForm(Rectangle bounds, bool activate, Action snooze, Action beginChallenge,
+            Action emergencyClose, Action recordActivity = null)
         {
             this.activate = activate;
-            this.finish = finish;
+            hasRecord = recordActivity != null;
+            this.snooze = snooze;
+            emergencyExit = emergencyClose;
             SuspendLayout();
             Text = "起身休息";
             BackColor = Background;
@@ -45,13 +55,29 @@ namespace BreakReminder
             title = MakeLabel("起身休息", Accent, "休息提醒");
             clock = MakeLabel("", Foreground, "休息剩余时间");
             instructions = MakeLabel("站起来走动一下\n看向远处，保持 20 秒\n喝几口水", Foreground, null);
-            shortcut = MakeLabel("Esc 提前结束", Muted, null);
+            preview = MakeLabel("", Foreground, "休息挑战");
+            preview.BackColor = Color.FromArgb(26, 48, 54);
+            preview.Padding = new Padding(6, 0, 6, 0);
+            deferrals = MakeLabel("", Muted, null);
+            quizSummary = MakeLabel("", Muted, null);
             track = new Panel { BackColor = Color.FromArgb(46, 71, 74) };
             progress = new Panel { BackColor = Accent };
             track.Controls.Add(progress);
             later = MakeButton("稍后 5 分钟", false, snooze);
-            done = MakeButton("结束休息", true, finish);
-            Controls.AddRange(new Control[] { title, clock, track, instructions, later, done, shortcut });
+            later.Visible = false;
+            later.AccessibleDescription = "本次挑战完成且普通推迟仍有额度时可用";
+            challenge = MakeButton("开始挑战", true, beginChallenge);
+            record = MakeButton("工作与休息记录", false, recordActivity ?? delegate { });
+            record.Visible = hasRecord;
+            emergency = new LinkLabel
+            {
+                TextAlign = ContentAlignment.MiddleCenter,
+                LinkColor = Muted, ActiveLinkColor = Foreground, VisitedLinkColor = Muted,
+                AutoSize = false, UseMnemonic = false
+            };
+            emergency.LinkClicked += delegate { emergencyClose(); };
+            Controls.AddRange(new Control[] { title, clock, track, instructions, preview, challenge, later, record,
+                deferrals, quizSummary, emergency });
             Bounds = bounds;
             ResumeLayout(false);
             Arrange();
@@ -93,6 +119,36 @@ namespace BreakReminder
             UpdateProgress();
         }
 
+        public void UpdateActions(string previewText, bool completed, int ordinaryRemaining, int emergencyRemaining,
+            bool answering = false, string quiz = "")
+        {
+            SetText(preview, answering ? "正在作答…" : previewText);
+            SetText(challenge, completed ? "再来一题" : "开始挑战");
+            challenge.Enabled = !answering;
+            bool canPostpone = DeferralPolicy.CanUse(completed, ordinaryRemaining);
+            if (showLater != canPostpone)
+            {
+                showLater = canPostpone;
+                later.Visible = showLater;
+                Arrange();
+            }
+            later.Enabled = canPostpone && !answering;
+            SetText(deferrals, ordinaryRemaining > 0
+                ? "普通推迟剩余 " + ordinaryRemaining + " 次 · " + (completed ? "可以继续休息或推迟" : "完成挑战后可用")
+                : "本轮普通推迟已用完 · 倒计时结束后自动恢复");
+            SetText(quizSummary, quiz);
+            SetText(emergency, emergencyRemaining > 0
+                ? "Esc 紧急退出 · 今日剩余 " + emergencyRemaining + " 次"
+                : "今日紧急退出额度已用完");
+            emergency.Enabled = emergencyRemaining > 0;
+        }
+
+        private static void SetText(Control control, string text)
+        {
+            if (control.Text != text)
+                control.Text = text;
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -117,7 +173,7 @@ namespace BreakReminder
         {
             if (keyData != Keys.Escape)
                 return base.ProcessCmdKey(ref message, keyData);
-            finish();
+            emergencyExit();
             return true;
         }
 
@@ -127,7 +183,7 @@ namespace BreakReminder
             if (e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                BeginInvoke(finish);
+                BeginInvoke(snooze);
             }
         }
 
@@ -142,19 +198,25 @@ namespace BreakReminder
                 catch (EntryPointNotFoundException) { }
             }
             float ideal = dpi > 0 ? dpi / 96f : 1;
-            float nextScale = Math.Min(ideal, Math.Min(ClientSize.Width / 480f, ClientSize.Height / 544f));
+            float nextScale = Math.Min(ideal, Math.Min(ClientSize.Width / 580f, ClientSize.Height / 654f));
             if (fonts == null || Math.Abs(nextScale - scale) > .01f)
                 AssignFonts(nextScale);
 
             int center = ClientSize.Width / 2;
-            int top = (ClientSize.Height - ScaleValue(500)) / 2;
+            int top = (ClientSize.Height - ScaleValue(615)) / 2;
             Center(title, center, top, 450, 55);
             Center(clock, center, top + ScaleValue(52), 450, 122);
             Center(track, center, top + ScaleValue(188), 252, 4);
-            Center(instructions, center, top + ScaleValue(226), 450, 122);
-            Center(later, center - ScaleValue(90), top + ScaleValue(381), 160, 50);
-            Center(done, center + ScaleValue(90), top + ScaleValue(381), 160, 50);
-            Center(shortcut, center, top + ScaleValue(444), 280, 32);
+            Center(instructions, center, top + ScaleValue(211), 450, 105);
+            Center(preview, center, top + ScaleValue(335), 508, 72);
+            int buttonCount = 1 + (showLater ? 1 : 0) + (hasRecord ? 1 : 0);
+            int first = center - ScaleValue(86 * (buttonCount - 1));
+            Center(challenge, first, top + ScaleValue(432), 158, 48);
+            Center(later, first + ScaleValue(172), top + ScaleValue(432), 158, 48);
+            Center(record, first + ScaleValue(showLater ? 344 : 172), top + ScaleValue(432), 158, 48);
+            Center(deferrals, center, top + ScaleValue(493), 508, 27);
+            Center(quizSummary, center, top + ScaleValue(526), 508, 26);
+            Center(emergency, center, top + ScaleValue(564), 480, 32);
             UpdateProgress();
         }
 
@@ -168,13 +230,15 @@ namespace BreakReminder
                 new Font("Segoe UI Light", 112 * scale, FontStyle.Regular, GraphicsUnit.Pixel),
                 new Font("Microsoft YaHei UI", 21 * scale, FontStyle.Regular, GraphicsUnit.Pixel),
                 new Font("Microsoft YaHei UI", 16 * scale, FontStyle.Regular, GraphicsUnit.Pixel),
-                new Font("Microsoft YaHei UI", 13 * scale, FontStyle.Regular, GraphicsUnit.Pixel)
+                new Font("Microsoft YaHei UI", 13 * scale, FontStyle.Regular, GraphicsUnit.Pixel),
+                new Font("Microsoft YaHei UI", 17 * scale, FontStyle.Regular, GraphicsUnit.Pixel)
             };
             title.Font = fonts[0];
             clock.Font = fonts[1];
             instructions.Font = fonts[2];
-            later.Font = done.Font = fonts[3];
-            shortcut.Font = fonts[4];
+            challenge.Font = later.Font = record.Font = fonts[3];
+            deferrals.Font = quizSummary.Font = emergency.Font = fonts[4];
+            preview.Font = fonts[5];
             DisposeFonts(previous);
         }
 

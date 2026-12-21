@@ -8,8 +8,13 @@ namespace BreakReminder
         private readonly NumericUpDown work;
         private readonly NumericUpDown rest;
         private readonly NumericUpDown idle;
-        private readonly CheckBox pauseForDevices;
         private readonly CheckBox startup;
+        private readonly NumericUpDown emergency;
+        private readonly ComboBox challenge;
+        private readonly CheckBox trackActivity;
+        private readonly NumericUpDown cup;
+        private static readonly ChallengeMode[] ChallengeModes = { ChallengeMode.Mixed, ChallengeMode.Digits,
+            ChallengeMode.Quiz, ChallengeMode.Vocabulary, ChallengeMode.Poetry };
 
         public SettingsForm(Preferences preferences, bool startsAtLogin)
         {
@@ -20,27 +25,16 @@ namespace BreakReminder
             AutoScaleMode = AutoScaleMode.Dpi;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(450, 345);
-
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill, Padding = new Padding(22, 14, 22, 12),
-                ColumnCount = 3, RowCount = 8
-            };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            for (int row = 0; row < 7; row++)
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            ClientSize = new Size(458, 375);
+            var layout = MakeLayout(8);
 
             work = AddMinutes(layout, "工作间隔", 0, preferences.WorkMinutes, Preferences.MaxWorkMinutes);
             rest = AddMinutes(layout, "休息时长", 1, preferences.RestMinutes, Preferences.MaxRestMinutes);
             idle = AddMinutes(layout, "键鼠无操作时暂停", 2, preferences.IdleMinutes, Preferences.MaxIdleMinutes, 0);
-            pauseForDevices = new CheckBox
+            var meetingProtection = new Label
             {
-                AutoSize = true, Text = "摄像头或麦克风使用时自动暂停",
-                Checked = preferences.PauseForDevices, Margin = new Padding(3, 12, 3, 0)
+                AutoSize = true, Text = "会议保护始终开启",
+                Margin = new Padding(3, 12, 3, 0)
             };
             startup = new CheckBox
             {
@@ -48,23 +42,69 @@ namespace BreakReminder
                 Checked = startsAtLogin, Margin = new Padding(3, 10, 3, 4)
             };
             AddWide(layout, MakeHint("填 0 可关闭。检测到输入后继续工作计时。", 3), 3);
-            AddWide(layout, pauseForDevices, 4);
-            AddWide(layout, MakeHint("设备空闲后继续计时。仅收听的会议请用托盘暂停。", 22), 5);
+            AddWide(layout, meetingProtection, 4);
+            AddWide(layout, MakeHint("设备在用或状态不明时暂缓提醒。纯旁听可手动暂停。", 3), 5);
             AddWide(layout, startup, 6);
 
+            var extras = MakeLayout(8);
+            emergency = AddMinutes(extras, "每日 Esc 紧急退出额度", 0, preferences.EmergencyDailyLimit,
+                Preferences.MaxEmergencyDailyLimit, 0, "次");
+            AddWide(extras, MakeHint("本地午夜刷新。设为 0 时关闭紧急退出。", 3), 1);
+            challenge = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, AccessibleName = "挑战类型",
+                Margin = new Padding(3, 9, 3, 5)
+            };
+            challenge.Items.AddRange(new object[] { "随机混合", "随机数字", "趣味问答", "英语单词", "古诗闪记" });
+            challenge.SelectedIndex = System.Array.IndexOf(ChallengeModes, preferences.Challenge);
+            if (challenge.SelectedIndex < 0)
+                challenge.SelectedIndex = 0;
+            extras.Controls.Add(new Label { Text = "挑战类型", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
+            extras.Controls.Add(challenge, 1, 2);
+            extras.SetColumnSpan(challenge, 2);
+
+            trackActivity = new CheckBox
+            {
+                AutoSize = true, Text = "在本机保存活动时长和休息记录",
+                Checked = preferences.TrackActivity, Margin = new Padding(3, 14, 3, 1)
+            };
+            AddWide(extras, trackActivity, 3);
+            AddWide(extras, MakeHint("你可以选择填写活动、饮水和运动。", 22), 4);
+            cup = AddMinutes(extras, "常用杯子容量", 5, preferences.CupMilliliters,
+                Preferences.MaxCupMilliliters, 0, "毫升");
+            cup.Enabled = trackActivity.Checked;
+            trackActivity.CheckedChanged += delegate { cup.Enabled = trackActivity.Checked; };
+            AddWide(extras, MakeHint("还没量杯子时填 0，先按杯记录。", 3), 6);
+
+            var tabs = new TabControl { Dock = DockStyle.Fill };
+            var timingTab = new TabPage("计时");
+            timingTab.Controls.Add(layout);
+            var extrasTab = new TabPage("挑战与记录");
+            extrasTab.Controls.Add(extras);
+            tabs.TabPages.Add(timingTab);
+            tabs.TabPages.Add(extrasTab);
+
+            var outer = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, Padding = new Padding(12, 9, 12, 9), ColumnCount = 1, RowCount = 2
+            };
+            outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            outer.Controls.Add(tabs, 0, 0);
             var buttons = new FlowLayoutPanel
             {
-                FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Bottom,
+                FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill,
                 AutoSize = true, WrapContents = false
             };
             var save = new Button { Text = "保存", DialogResult = DialogResult.OK, AutoSize = true };
             var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
             buttons.Controls.Add(save);
             buttons.Controls.Add(cancel);
-            AddWide(layout, buttons, 7);
+            outer.Controls.Add(buttons, 0, 1);
             AcceptButton = save;
             CancelButton = cancel;
-            Controls.Add(layout);
+            Controls.Add(outer);
+            ReminderTheme.Apply(this, save);
         }
 
         public Preferences GetPreferences()
@@ -72,11 +112,30 @@ namespace BreakReminder
             return new Preferences
             {
                 WorkMinutes = (int)work.Value, RestMinutes = (int)rest.Value, IdleMinutes = (int)idle.Value,
-                PauseForDevices = pauseForDevices.Checked
+                EmergencyDailyLimit = (int)emergency.Value,
+                Challenge = ChallengeModes[challenge.SelectedIndex],
+                TrackActivity = trackActivity.Checked,
+                CupMilliliters = (int)cup.Value
             };
         }
 
         public bool StartsAtLogin { get { return startup.Checked; } }
+
+        private static TableLayoutPanel MakeLayout(int rows)
+        {
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, Padding = new Padding(17, 11, 17, 10),
+                ColumnCount = 3, RowCount = rows
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            for (int row = 1; row < rows; row++)
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            return layout;
+        }
 
         private static Label MakeHint(string text, int leftMargin)
         {
@@ -88,7 +147,7 @@ namespace BreakReminder
         }
 
         private static NumericUpDown AddMinutes(TableLayoutPanel layout, string label, int row, int value, int max,
-            int min = 1)
+            int min = 1, string unit = "分钟")
         {
             var number = new NumericUpDown
             {
@@ -97,7 +156,7 @@ namespace BreakReminder
             };
             layout.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
             layout.Controls.Add(number, 1, row);
-            layout.Controls.Add(new Label { Text = "分钟", AutoSize = true, Anchor = AnchorStyles.Left }, 2, row);
+            layout.Controls.Add(new Label { Text = unit, AutoSize = true, Anchor = AnchorStyles.Left }, 2, row);
             return number;
         }
 

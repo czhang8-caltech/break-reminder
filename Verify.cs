@@ -69,8 +69,13 @@ namespace BreakReminder
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSchedule();
                 CheckInputIdle();
+                CheckMeetingProtection();
                 CheckSettings();
                 CheckPreferenceFile();
+                CheckDeferralLimit();
+                CheckEmergencyLimit();
+                CheckQuizStreak();
+                CheckActivityLog();
                 CheckOverlays();
                 Console.WriteLine("All break reminder checks passed. No windows were shown.");
                 return 0;
@@ -85,8 +90,8 @@ namespace BreakReminder
         private static void CheckSchedule()
         {
             var defaults = new Preferences();
-            Assert(defaults.WorkMinutes == 50 && defaults.RestMinutes == 3 && defaults.IdleMinutes == 5 &&
-                defaults.PauseForDevices, "Default preferences differ from the expected timing and pause options.");
+            Assert(defaults.WorkMinutes == 50 && defaults.RestMinutes == 3 && defaults.IdleMinutes == 5,
+                "Default preferences differ from the expected timing and pause options.");
             var schedule = new BreakSchedule(defaults.WorkMinutes, defaults.RestMinutes);
             Expect(schedule, Phase.Work, 3000);
             schedule.Advance(2999.75, false);
@@ -140,16 +145,72 @@ namespace BreakReminder
             Console.WriteLine("Input idle: threshold, resumption, disabled mode, wrap, and Windows API passed.");
         }
 
+        private static void CheckMeetingProtection()
+        {
+            long t = System.Diagnostics.Stopwatch.Frequency * 100;
+            long half = System.Diagnostics.Stopwatch.Frequency / 2;
+            var protection = new MeetingProtection();
+            protection.Reset(t);
+            Assert(protection.Evaluate(new MeetingStatus(null, null), t) == MeetingHold.Unavailable,
+                "Startup camera and microphone uncertainty did not hold.");
+            Assert(protection.Evaluate(new MeetingStatus(null, true, t, t), t) == MeetingHold.InUse,
+                "An active microphone did not win over an unknown camera.");
+            Assert(protection.Evaluate(new MeetingStatus(true, false, t, t), t) == MeetingHold.InUse,
+                "An active camera did not hold.");
+            t += half;
+            Assert(protection.Evaluate(new MeetingStatus(false, null, t, t), t) == MeetingHold.Unavailable,
+                "A partially unavailable status was treated as idle.");
+
+            MeetingStatus clear = null;
+            for (int i = 0; i <= 16; i++)
+            {
+                t += half;
+                clear = new MeetingStatus(false, false, t);
+                Assert(protection.Evaluate(clear, t) == (i == 16 ? MeetingHold.Clear : MeetingHold.QuietPeriod),
+                    "The device quiet period was not sustained.");
+            }
+            protection.BeginRestCheck(t);
+            Assert(!protection.CanPresentRest(clear, t), "A sample taken before the reminder authorized it.");
+            t += half;
+            clear = new MeetingStatus(false, false, t);
+            Assert(!protection.CanPresentRest(clear, t) && !protection.CanPresentRest(clear, t + half),
+                "The same device sample was counted twice.");
+            t += half;
+            clear = new MeetingStatus(false, false, t);
+            Assert(protection.CanPresentRest(clear, t), "Two fresh clear observations did not authorize an overlay.");
+            Assert(!protection.CanPresentRest(clear, t + 5 * half), "A stale sample authorized an overlay.");
+
+            t += 5 * half;
+            for (int i = 0; i <= 16; i++)
+            {
+                t += half;
+                clear = new MeetingStatus(false, false, t);
+                protection.Evaluate(clear, t);
+            }
+            t += half;
+            var interrupted = new MeetingStatus(false, false, t, t - 1);
+            Assert(protection.Evaluate(interrupted, t) == MeetingHold.QuietPeriod &&
+                !protection.CanPresentRest(interrupted, t),
+                "A busy sample missed by the UI did not restart the quiet check.");
+            protection.Reset(t + half);
+            Assert(protection.Evaluate(interrupted, t + half) == MeetingHold.Unavailable,
+                "A pre-resume observation was reused after wake.");
+            Console.WriteLine("Meeting protection: active, unknown, stale, quiet period, post-trigger checks, and resume passed.");
+        }
+
         private static void CheckSettings()
         {
             var preferences = new Preferences
             {
-                WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12, PauseForDevices = false
+                WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12,
+                EmergencyDailyLimit = 2, Challenge = ChallengeMode.Poetry, TrackActivity = true, CupMilliliters = 275
             };
             using (var settings = new SettingsForm(preferences, false))
             {
                 Assert(!settings.Visible, "Settings appeared during verification.");
-                var layout = settings.Controls.OfType<TableLayoutPanel>().Single();
+                var tabs = settings.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<TabControl>().Single();
+                var layout = tabs.TabPages[0].Controls.OfType<TableLayoutPanel>().Single();
+                var extras = tabs.TabPages[1].Controls.OfType<TableLayoutPanel>().Single();
                 var values = layout.Controls.OfType<NumericUpDown>().ToArray();
                 var toggles = layout.Controls.OfType<CheckBox>().ToArray();
                 Assert(values.Length == 3 && values[0].Value == 35 && values[1].Value == 4 &&
@@ -158,16 +219,27 @@ namespace BreakReminder
                     values[1].Minimum == 1 && values[1].Maximum == Preferences.MaxRestMinutes &&
                     values[2].Minimum == 0 && values[2].Maximum == Preferences.MaxIdleMinutes,
                     "Settings have unexpected time limits.");
-                Assert(toggles.Length == 2 && !toggles[0].Checked && !toggles[1].Checked,
-                    "Settings did not initialize the two toggles.");
+                Assert(toggles.Length == 1 && !toggles[0].Checked &&
+                    layout.Controls.OfType<Label>().Any(label => label.Text == "会议保护始终开启"),
+                    "Settings did not initialize login startup and always-on meeting protection.");
+                var challenge = extras.Controls.OfType<ComboBox>().Single();
+                var numbers = extras.Controls.OfType<NumericUpDown>().ToArray();
+                var trackActivity = extras.Controls.OfType<CheckBox>().Single();
+                Assert(challenge.SelectedIndex == 4 && numbers.Length == 2 && numbers[0].Value == 2 &&
+                    numbers[1].Value == 275 && trackActivity.Checked, "Challenge or diary settings did not initialize.");
                 values[0].Value = 45;
                 values[1].Value = 8;
                 values[2].Value = 0;
                 toggles[0].Checked = true;
-                toggles[1].Checked = true;
+                trackActivity.Checked = false;
+                challenge.SelectedIndex = 1;
+                numbers[0].Value = 5;
+                numbers[1].Value = 0;
                 Preferences changed = settings.GetPreferences();
                 Assert(changed.WorkMinutes == 45 && changed.RestMinutes == 8 && changed.IdleMinutes == 0 &&
-                    changed.PauseForDevices && settings.StartsAtLogin, "Settings values did not round-trip in memory.");
+                    settings.StartsAtLogin && changed.EmergencyDailyLimit == 5 &&
+                    changed.Challenge == ChallengeMode.Digits && !changed.TrackActivity && changed.CupMilliliters == 0,
+                    "Settings values did not round-trip in memory.");
                 Assert(settings.AcceptButton.DialogResult == DialogResult.OK &&
                     settings.CancelButton.DialogResult == DialogResult.Cancel,
                     "Settings accept and cancel actions are not set.");
@@ -182,30 +254,34 @@ namespace BreakReminder
             {
                 Preferences missing = Preferences.Load(path);
                 Assert(missing.WorkMinutes == 50 && missing.RestMinutes == 3 && missing.IdleMinutes == 5 &&
-                    missing.PauseForDevices,
+                    missing.EmergencyDailyLimit == 3 && missing.TrackActivity &&
+                    missing.Challenge == ChallengeMode.Mixed && missing.CupMilliliters == 0,
                     "Missing settings did not load the defaults.");
                 var settings = new Preferences
                 {
-                    WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12, PauseForDevices = false
+                    WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12,
+                    EmergencyDailyLimit = 1, Challenge = ChallengeMode.Vocabulary,
+                    TrackActivity = false, CupMilliliters = 280
                 };
                 settings.Save(path);
                 Preferences saved = Preferences.Load(path);
                 Assert(saved.WorkMinutes == 35 && saved.RestMinutes == 4 && saved.IdleMinutes == 12 &&
-                    !saved.PauseForDevices,
+                    saved.EmergencyDailyLimit == 1 && !saved.TrackActivity &&
+                    saved.Challenge == ChallengeMode.Vocabulary && saved.CupMilliliters == 280,
                     "The initial settings save did not round-trip.");
                 settings.WorkMinutes = 70;
                 settings.RestMinutes = 6;
                 settings.IdleMinutes = 0;
-                settings.PauseForDevices = true;
+                settings.CupMilliliters = 320;
                 settings.Save(path);
                 saved = Preferences.Load(path);
                 Assert(saved.WorkMinutes == 70 && saved.RestMinutes == 6 && saved.IdleMinutes == 0 &&
-                    saved.PauseForDevices,
+                    saved.CupMilliliters == 320,
                     "The replacement settings save did not round-trip.");
-                File.WriteAllText(path, "<breakReminder workMinutes=\"0\" restMinutes=\"7\" />");
+                File.WriteAllText(path, "<breakReminder workMinutes=\"0\" restMinutes=\"7\" pauseForDevices=\"false\" />");
                 saved = Preferences.Load(path);
                 Assert(saved.WorkMinutes == 50 && saved.RestMinutes == 7 && saved.IdleMinutes == 5 &&
-                    saved.PauseForDevices,
+                    saved.CupMilliliters == 0,
                     "Invalid settings did not fall back individually.");
             }
             finally
@@ -216,6 +292,138 @@ namespace BreakReminder
             Console.WriteLine("Preferences: defaults, save, replacement, and invalid values passed.");
         }
 
+        private static void CheckDeferralLimit()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".txt");
+            try
+            {
+                var policy = new DeferralPolicy(path);
+                for (int count = 0; count < 3; count++)
+                {
+                    Assert(policy.Remaining == 3 - count && !policy.TryUse(false),
+                        "An unfinished challenge did not disable normal deferral.");
+                    Assert(policy.Remaining == 3 - count && policy.TryUse(true),
+                        "A completed challenge did not allow one normal deferral.");
+                }
+                Assert(!policy.TryUse(true),
+                    "A completed challenge bypassed the three-use ordinary cap.");
+                policy = new DeferralPolicy(path);
+                Assert(policy.Remaining == 0 && policy.Count == 3, "Restarting lost the ordinary deferral streak.");
+                policy.CompleteRest();
+                Assert(new DeferralPolicy(path).Remaining == 3 && policy.Remaining == 3,
+                    "A full rest failed to reset the persisted streak.");
+                File.WriteAllText(path, "invalid");
+                policy = new DeferralPolicy(path);
+                Assert(policy.PersistenceProblem, "An invalid streak file went unreported.");
+                policy.CompleteRest();
+                Assert(!new DeferralPolicy(path).PersistenceProblem, "A full rest did not repair an invalid streak file.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            Console.WriteLine("Normal postponement: challenge on every use, three-use cap, reload, and full-rest reset passed.");
+        }
+
+        private static void CheckEmergencyLimit()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".txt");
+            DateTime now = new DateTime(2026, 3, 12, 23, 58, 0, DateTimeKind.Local);
+            try
+            {
+                var emergency = new EmergencyExitLimit(path, delegate { return now; });
+                Assert(!emergency.TryUse(0) && emergency.Remaining(3) == 3, "Disabled emergency exit consumed a use.");
+                Assert(emergency.TryUse(3) && emergency.TryUse(3) && emergency.TryUse(3) &&
+                    !emergency.TryUse(3), "Daily emergency limit was not enforced.");
+                emergency = new EmergencyExitLimit(path, delegate { return now; });
+                Assert(emergency.Remaining(3) == 0 && emergency.Remaining(4) == 1,
+                    "Restart or changing the daily limit reset emergency usage.");
+                now = now.AddMinutes(3);
+                Assert(emergency.Remaining(3) == 3 && emergency.TryUse(3), "Local midnight did not reset the quota.");
+                emergency = new EmergencyExitLimit(path, delegate { return now; });
+                Assert(emergency.Remaining(3) == 2, "The first use of the new day was not saved.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            Console.WriteLine("Emergency exit: daily cap, persistent use, setting changes, and local midnight passed.");
+        }
+
+        private static void CheckActivityLog()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".xml");
+            DateTime day = new DateTime(2026, 3, 12);
+            try
+            {
+                var log = new ActivityLog(path);
+                var entry = new ActivityEntry
+                {
+                    Id = Guid.NewGuid(), StartedAt = day.AddHours(13), EndedAt = day.AddHours(14),
+                    ActiveSeconds = 3000, Category = "游戏", Note = "通关",
+                    WaterRecorded = true, WaterAmount = 1.5m, WaterUnit = WaterUnit.Cups, CupSizeMilliliters = 250,
+                    Movement = Movement.Walk, Deferrals = 3
+                };
+                log.Save(entry);
+                entry.ActiveSeconds += 300;
+                entry.RestCompleted = true;
+                log.Save(entry);
+                log.Save(new ActivityEntry
+                {
+                    Id = Guid.NewGuid(), StartedAt = day.AddHours(15), EndedAt = day.AddHours(16),
+                    ActiveSeconds = 1800, WaterRecorded = true, WaterAmount = 0.5m, WaterUnit = WaterUnit.Cups,
+                    Movement = Movement.None
+                });
+                log.Save(new ActivityEntry
+                {
+                    Id = Guid.NewGuid(), StartedAt = day.AddHours(23), EndedAt = day.AddDays(1),
+                    ActiveSeconds = 2700
+                });
+                ActivityEntry[] saved = log.ReadAll();
+                ActivitySummary summary = ActivitySummary.Create(saved, day, day.AddDays(1));
+                Assert(saved.Length == 3 && saved.Single(item => item.Id == entry.Id).Note == "通关",
+                    "A snoozed block was duplicated or the saved category note was lost.");
+                Assert(summary.Blocks == 2 && summary.ActiveSeconds == 5100 &&
+                    summary.SecondsByCategory["游戏"] == 3300 && summary.SecondsByCategory["未分类"] == 1800,
+                    "Day boundaries or category totals were inaccurate.");
+                Assert(summary.WaterMilliliters == 375 && summary.UncalibratedCups == 0.5m &&
+                    summary.WaterEntries == 2 && summary.MovementEntries == 2 && summary.MovedBreaks == 1 &&
+                    summary.Deferrals == 3 && summary.CompletedBreaks == 1, "Break tracking totals were inaccurate.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+                if (File.Exists(path + ".lock"))
+                    File.Delete(path + ".lock");
+            }
+            Console.WriteLine("Diary: idempotent block updates, day boundary, categories, cups, and movement passed.");
+        }
+
+        private static void CheckQuizStreak()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".txt");
+            try
+            {
+                var score = new QuizStreak(path);
+                score.Record(true);
+                score.Record(true);
+                score = new QuizStreak(path);
+                Assert(score.Current == 2 && score.Best == 2, "Quiz streak did not survive restart.");
+                score.Record(false);
+                score.Record(true);
+                Assert(score.Current == 1 && score.Best == 2, "A wrong answer did not reset the current streak only.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            Console.WriteLine("Quiz: local streak persistence, reset, and best record passed.");
+        }
+
         private static void CheckOverlays()
         {
             Screen[] screens = Screen.AllScreens;
@@ -223,7 +431,10 @@ namespace BreakReminder
             foreach (Screen screen in screens)
             {
                 string label = screen.DeviceName;
-                using (var overlay = new OverlayForm(screen.Bounds, screen.Primary, delegate { }, delegate { }))
+                int snoozes = 0;
+                int emergencies = 0;
+                using (var overlay = new OverlayForm(screen.Bounds, screen.Primary,
+                    delegate { snoozes++; }, delegate { }, delegate { emergencies++; }, delegate { }))
                 {
                     Assert(!overlay.Visible, label + " began visible.");
                     IntPtr window = overlay.Handle;
@@ -261,6 +472,24 @@ namespace BreakReminder
                     Panel track = overlay.Controls.OfType<Panel>().Single();
                     Assert(track.Controls[0].Width == (int)Math.Round(track.Width * 99.1 / 180),
                         label + " progress did not match the countdown.");
+                    overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", false, 3, 3);
+                    var later = overlay.Controls.OfType<Button>().Single(button => button.Text == "稍后 5 分钟");
+                    Assert(!later.Enabled, label + " exposed normal postponement before an answer.");
+                    overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", true, 3, 3);
+                    Assert(later.Enabled, label + " did not unlock normal postponement after an answer.");
+                    overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", true, 0, 1);
+                    Assert(!later.Enabled, label + " allowed a fourth ordinary postponement.");
+                    var action = typeof(OverlayForm).GetMethod("ProcessCmdKey",
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                    Assert((bool)action.Invoke(overlay, new object[] { new Message(), Keys.Escape }) &&
+                        snoozes == 0 && emergencies == 1, label + " Escape did not exclusively use emergency exit.");
+                    var close = typeof(OverlayForm).GetMethod("OnFormClosing",
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                    var closing = new FormClosingEventArgs(CloseReason.UserClosing, false);
+                    close.Invoke(overlay, new object[] { closing });
+                    Application.DoEvents();
+                    Assert(closing.Cancel && snoozes == 1 && emergencies == 1,
+                        label + " closing the overlay bypassed normal postponement checks.");
                     Console.WriteLine("{0}: {1}, {2} DPI, hidden HWND geometry and layout passed.",
                         label, bounds.ToRectangle(), dpi);
                 }

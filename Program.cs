@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -13,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 
 namespace BreakReminder
 {
@@ -32,11 +33,7 @@ namespace BreakReminder
                 catch (AbandonedMutexException) { ownsMutex = true; }
 
                 if (!ownsMutex)
-                {
-                    MessageBox.Show("起身休息已经在系统托盘里运行。", "起身休息",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
-                }
 
                 try
                 {
@@ -51,7 +48,6 @@ namespace BreakReminder
     internal sealed class ReminderApp : ApplicationContext
     {
         private const int SnoozeSeconds = 5 * 60;
-        private const int ActiveDeviceGraceSeconds = 8;
         private readonly BreakSchedule schedule;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly List<OverlayForm> overlays = new List<OverlayForm>();
@@ -61,17 +57,34 @@ namespace BreakReminder
         private readonly ContextMenuStrip menu;
         private readonly ToolStripMenuItem statusItem;
         private readonly ToolStripMenuItem resumeItem;
+        private readonly ToolStripMenuItem restNowItem;
+        private readonly ToolStripMenuItem editLastItem;
+        private readonly DeferralPolicy deferrals = new DeferralPolicy();
+        private readonly EmergencyExitLimit emergencyExits = new EmergencyExitLimit();
+        private readonly QuizStreak quiz = new QuizStreak();
+        private readonly MeetingProtection meeting = new MeetingProtection();
+        private readonly ActivityLog activity = new ActivityLog();
+        private readonly Dictionary<Guid, ActivityEntry> unsavedActivity = new Dictionary<Guid, ActivityEntry>();
         private Preferences preferences;
+        private ActivityEntry currentBlock;
+        private ActivityEntry mostRecentBlock;
+        private ActivityEntry interruptedDraft;
         private MeetingMonitor monitor;
         private DateTime manualPauseUntil;
         private double lastTick;
-        private double lastDeviceUse = double.NegativeInfinity;
         private volatile bool locked;
         private volatile bool disconnected;
         private volatile bool suspended;
         private int resetTick;
+        private int resetMeeting;
         private bool settingsOpen;
+        private bool restDialogOpen;
+        private bool countRestDuringDialog;
+        private Form restDialog;
+        private DeferralChallenge.Round restChallenge;
+        private bool challengeCompleted;
         private bool inputPaused;
+        private bool overlayDisplayFailed;
         private string displayLayout;
 
         public ReminderApp()
@@ -81,21 +94,27 @@ namespace BreakReminder
 
             statusItem = new ToolStripMenuItem { Enabled = false };
             resumeItem = new ToolStripMenuItem("恢复计时", null, delegate { ResumeManually(); });
+            editLastItem = new ToolStripMenuItem("补记最近一轮…", null, delegate { EditLastBlock(); });
+            restNowItem = new ToolStripMenuItem("立即休息", null, delegate { StartRestManually(); });
             menu = new ContextMenuStrip();
             menu.Items.Add(statusItem);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("立即休息", null, delegate { StartRestManually(); });
+            menu.Items.Add(restNowItem);
             menu.Items.Add("暂停一小时", null, delegate { PauseManually(); });
+            menu.Items.Add("暂停至手动恢复", null, delegate { PauseManually(true); });
             menu.Items.Add(resumeItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("活动回顾（日／周／月）…", null, delegate { OpenReview(); });
+            menu.Items.Add(editLastItem);
             menu.Items.Add("设置…", null, delegate { OpenSettings(); });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出", null, delegate { ExitThread(); });
+            menu.Items.Add("退出", null, delegate { ExitWithActivity(); });
             menu.Opening += delegate { Refresh(false); };
 
             icon = MakeTrayIcon();
             tray = new NotifyIcon { Icon = icon, ContextMenuStrip = menu, Text = "起身休息", Visible = true };
             tray.DoubleClick += delegate { OpenSettings(); };
-            ConfigureMonitoring();
+            RestartMeetingMonitor();
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             timer = new System.Windows.Forms.Timer { Interval = 250 };
@@ -105,20 +124,15 @@ namespace BreakReminder
             timer.Start();
         }
 
-        private void ConfigureMonitoring()
+        private void RestartMeetingMonitor()
         {
-            if (preferences.PauseForDevices)
-            {
-                if (monitor == null)
-                    monitor = new MeetingMonitor();
-                return;
-            }
             if (monitor != null)
-            {
                 monitor.Dispose();
-                monitor = null;
-            }
-            lastDeviceUse = double.NegativeInfinity;
+            long now = Stopwatch.GetTimestamp();
+            meeting.Reset(now);
+            if (schedule.Phase == Phase.Rest)
+                meeting.BeginRestCheck(now);
+            monitor = new MeetingMonitor();
         }
 
         private void Refresh(bool advance)
@@ -133,15 +147,13 @@ namespace BreakReminder
                 seconds = 0;
             }
 
-            MeetingStatus devices = monitor == null ? null : monitor.Current;
-            bool cameraActive = devices != null && devices.CameraActive;
-            bool micActive = devices != null && devices.MicrophoneActive;
-            if (cameraActive || micActive)
-                lastDeviceUse = now;
-
-            bool devicePause = now - lastDeviceUse < ActiveDeviceGraceSeconds;
             bool manualPause = manualPauseUntil > DateTime.UtcNow;
             bool sessionPause = locked || disconnected || suspended;
+            if (!sessionPause && Interlocked.Exchange(ref resetMeeting, 0) != 0)
+                RestartMeetingMonitor();
+            var devices = monitor.Current;
+            MeetingHold deviceHold = meeting.Evaluate(devices, Stopwatch.GetTimestamp());
+            bool devicePause = deviceHold != MeetingHold.Clear;
             bool inputPause = schedule.Phase != Phase.Rest && InputIdle.IsIdle(preferences.IdleMinutes) == true;
             if (inputPaused && !inputPause)
             {
@@ -150,30 +162,40 @@ namespace BreakReminder
             }
             inputPaused = inputPause;
             bool paused = devicePause || manualPause || sessionPause || inputPause || settingsOpen;
-            if (devicePause && schedule.Phase == Phase.Rest)
-                schedule.Snooze(60);
+            if (schedule.Phase == Phase.Rest && (devicePause || sessionPause || manualPause))
+                InterruptRest(devicePause);
 
             // Discard a discontinuity if Windows did not deliver a power notification.
-            if (advance && seconds <= 4)
-                schedule.Advance(seconds, paused);
+            bool waitingForRestCheck = schedule.Phase == Phase.Rest && !CanPresentRest();
+            if (advance && seconds > 0 && seconds <= 4 && !paused && !waitingForRestCheck &&
+                (!restDialogOpen || countRestDuringDialog))
+                AdvanceSchedule(seconds);
 
-            if (schedule.Phase == Phase.Rest && !paused)
-                DisplayRest();
-            else
-                ClearOverlays();
+            if (!restDialogOpen)
+            {
+                if (schedule.Phase == Phase.Rest && !paused && CanPresentRest())
+                    DisplayRest();
+                else
+                    ClearOverlays();
+            }
+            else if (countRestDuringDialog && schedule.Phase == Phase.Rest && !paused)
+            {
+                foreach (OverlayForm overlay in overlays)
+                    overlay.UpdateTime(schedule.SecondsLeft, schedule.RestSeconds);
+            }
 
             string remaining = FormatTime(schedule.SecondsLeft);
             string status;
-            if (cameraActive && micActive)
-                status = "已暂停 · 摄像头和麦克风使用中";
-            else if (cameraActive)
-                status = "已暂停 · 摄像头使用中";
-            else if (micActive)
-                status = "已暂停 · 麦克风使用中";
-            else if (devicePause)
-                status = "设备空闲后即将继续";
-            else if (manualPause)
-                status = "已暂停至 " + manualPauseUntil.ToLocalTime().ToString("HH:mm");
+            if (manualPause)
+                status = manualPauseUntil == DateTime.MaxValue ? "已手动暂停 · 等待恢复" :
+                    "已暂停至 " + manualPauseUntil.ToLocalTime().ToString("HH:mm");
+            else if (deviceHold == MeetingHold.InUse)
+                status = devices.CameraActive && devices.MicrophoneActive ? "已暂停 · 摄像头和麦克风使用中" :
+                    (devices.CameraActive ? "已暂停 · 摄像头使用中" : "已暂停 · 麦克风使用中");
+            else if (deviceHold == MeetingHold.Unavailable)
+                status = "会议保护 · 设备状态待确认";
+            else if (deviceHold == MeetingHold.QuietPeriod || waitingForRestCheck)
+                status = "会议保护 · 正在确认设备空闲";
             else if (sessionPause || settingsOpen)
                 status = "计时已暂停";
             else if (inputPause)
@@ -183,23 +205,99 @@ namespace BreakReminder
             else
                 status = "距下次休息 " + remaining;
 
-            string menuText = status;
+            string menuText = status + Environment.NewLine + GetQuizSummary();
             if (devices != null && (!devices.CameraAvailable || !devices.MicrophoneAvailable))
             {
                 string unavailable = !devices.CameraAvailable && !devices.MicrophoneAvailable
                     ? "设备" : !devices.CameraAvailable ? "摄像头" : "麦克风";
                 menuText += Environment.NewLine + unavailable + "检测暂不可用";
             }
+            if (unsavedActivity.Count > 0)
+                menuText += Environment.NewLine + "有活动记录待保存";
+            if (deferrals.PersistenceProblem || emergencyExits.PersistenceProblem)
+                menuText += Environment.NewLine + "有退出额度暂不能跨重启保存";
+            if (quiz.PersistenceProblem)
+                menuText += Environment.NewLine + "答题连胜待保存";
+            if (overlayDisplayFailed)
+                menuText += Environment.NewLine + "全屏提醒显示失败，将稍后重试";
             if (statusItem.Text != menuText)
                 statusItem.Text = menuText;
             string text = "起身休息 · " + status;
             if (tray.Text != text)
                 tray.Text = text;
             resumeItem.Enabled = manualPause;
+            restNowItem.Enabled = !devicePause && !sessionPause && !manualPause && schedule.Phase != Phase.Rest;
+            editLastItem.Enabled = preferences.TrackActivity;
+            editLastItem.Text = interruptedDraft != null ? "继续填写休息记录…" :
+                mostRecentBlock != null && mostRecentBlock.RestCompleted &&
+                (!mostRecentBlock.WaterRecorded || mostRecentBlock.Movement == Movement.Unrecorded)
+                ? "补记刚才的饮水和活动…" : "补记最近一轮…";
+        }
+
+        private bool CanPresentRest()
+        {
+            return !locked && !disconnected && !suspended && manualPauseUntil <= DateTime.UtcNow &&
+                meeting.CanPresentRest(monitor.Current, Stopwatch.GetTimestamp());
+        }
+
+        private void InterruptRest(bool deferUntilAfterMeeting)
+        {
+            bool hadOverlay = overlays.Any(overlay => overlay.Visible);
+            var editor = restDialog as ActivityEditor;
+            if (editor != null && !editor.IsDisposed && editor.Visible && editor.DialogResult == DialogResult.None)
+                interruptedDraft = editor.CaptureDraft();
+            if (restDialog != null && !restDialog.IsDisposed)
+            {
+                restDialog.DialogResult = DialogResult.Cancel;
+                restDialog.Hide();
+            }
+            foreach (OverlayForm overlay in overlays)
+                overlay.Hide();
+            if (!restDialogOpen)
+                ClearOverlays();
+            if (hadOverlay && deferUntilAfterMeeting)
+            {
+                schedule.Snooze(60);
+                ResetChallenge();
+            }
+        }
+
+        private void AdvanceSchedule(double seconds)
+        {
+            Phase before = schedule.Phase;
+            if (preferences.TrackActivity && before != Phase.Rest)
+            {
+                DateTime now = DateTime.Now;
+                var block = EnsureBlock();
+                block.ActiveSeconds += Math.Min(seconds, schedule.SecondsLeft);
+                block.EndedAt = now;
+            }
+            schedule.Advance(seconds, false);
+            if (before != Phase.Rest && schedule.Phase == Phase.Rest)
+            {
+                meeting.BeginRestCheck(Stopwatch.GetTimestamp());
+                SaveCurrentBlock();
+            }
+            else if (before == Phase.Rest && schedule.Phase == Phase.Work)
+            {
+                deferrals.CompleteRest();
+                ResetChallenge();
+                if (restDialog != null && !restDialog.IsDisposed)
+                    restDialog.DialogResult = DialogResult.Cancel;
+                if (preferences.TrackActivity)
+                {
+                    var block = EnsureBlock();
+                    block.RestCompleted = true;
+                    SaveCurrentBlock();
+                }
+                currentBlock = null;
+            }
         }
 
         private void DisplayRest()
         {
+            if (restChallenge == null)
+                restChallenge = DeferralChallenge.Pick(preferences.Challenge);
             Screen[] screens = Screen.AllScreens.OrderBy(s => s.DeviceName, StringComparer.Ordinal).ToArray();
             string layout = string.Join("|", screens.Select(screen => screen.DeviceName + screen.Bounds));
             if (layout != displayLayout)
@@ -211,13 +309,27 @@ namespace BreakReminder
                     foreach (Screen screen in screens.OrderBy(s => s.Bounds == activeBounds))
                     {
                         Rectangle bounds = screen.Bounds;
-                        var overlay = new OverlayForm(bounds, bounds == activeBounds, Snooze, FinishRest);
+                        var overlay = new OverlayForm(bounds, bounds == activeBounds, Snooze, StartChallenge,
+                            delegate { TryEmergencyClose(); },
+                            preferences.TrackActivity ? (Action)EditCurrentBlock : null);
                         overlays.Add(overlay);
                         overlay.UpdateTime(schedule.SecondsLeft, schedule.RestSeconds);
+                        UpdateOverlayActions(overlay);
+                        if (!CanPresentRest())
+                        {
+                            InterruptRest(true);
+                            return;
+                        }
                         overlay.Show();
                         overlay.Bounds = bounds;
                     }
+                    if (!CanPresentRest())
+                    {
+                        InterruptRest(true);
+                        return;
+                    }
                     displayLayout = layout;
+                    overlayDisplayFailed = false;
                 }
                 catch (Exception ex)
                 {
@@ -225,11 +337,26 @@ namespace BreakReminder
                         throw;
                     ClearOverlays();
                     schedule.Snooze(SnoozeSeconds);
-                    tray.ShowBalloonTip(3000, "起身休息", "暂时无法显示全屏提醒，5 分钟后重试。", ToolTipIcon.Warning);
+                    ResetChallenge();
+                    overlayDisplayFailed = true;
                 }
             }
             foreach (OverlayForm overlay in overlays)
+            {
                 overlay.UpdateTime(schedule.SecondsLeft, schedule.RestSeconds);
+                UpdateOverlayActions(overlay);
+            }
+        }
+
+        private void UpdateOverlayActions(OverlayForm overlay, bool answering = false)
+        {
+            overlay.UpdateActions(restChallenge.Preview, challengeCompleted, deferrals.Remaining,
+                emergencyExits.Remaining(preferences.EmergencyDailyLimit), answering, GetQuizSummary());
+        }
+
+        private string GetQuizSummary()
+        {
+            return "Quiz 首答连胜 " + quiz.Current + " · 最高 " + quiz.Best;
         }
 
         private void ClearOverlays()
@@ -245,20 +372,19 @@ namespace BreakReminder
             if (schedule.Phase == Phase.Rest)
                 return;
             Refresh(false);
-            if (locked || disconnected || suspended || manualPauseUntil > DateTime.UtcNow ||
-                clock.Elapsed.TotalSeconds - lastDeviceUse < ActiveDeviceGraceSeconds)
-            {
-                tray.ShowBalloonTip(3000, "起身休息", "计时已暂停，恢复后可立即休息。", ToolTipIcon.Info);
+            if (IsSystemOrDevicePaused())
                 return;
-            }
             schedule.StartRest();
+            meeting.BeginRestCheck(Stopwatch.GetTimestamp());
+            if (currentBlock != null)
+                SaveCurrentBlock();
             ResetElapsed();
             Refresh(false);
         }
 
-        private void PauseManually()
+        private void PauseManually(bool untilResumed = false)
         {
-            manualPauseUntil = DateTime.UtcNow.AddHours(1);
+            manualPauseUntil = untilResumed ? DateTime.MaxValue : DateTime.UtcNow.AddHours(1);
             ResetElapsed();
             Refresh(false);
         }
@@ -272,25 +398,252 @@ namespace BreakReminder
 
         private void Snooze()
         {
-            if (schedule.Phase != Phase.Rest)
+            if (schedule.Phase != Phase.Rest || restDialogOpen || IsSystemOrDevicePaused())
                 return;
+            if (deferrals.TryUse(challengeCompleted))
+                RecordDeferral();
+        }
+
+        private void StartChallenge()
+        {
+            if (schedule.Phase != Phase.Rest || restDialogOpen || restChallenge == null || !CanPresentRest())
+                return;
+            if (challengeCompleted)
+                restChallenge = DeferralChallenge.Pick(preferences.Challenge);
+            var round = restChallenge;
+            foreach (OverlayForm overlay in overlays)
+                UpdateOverlayActions(overlay, true);
+            bool passed = RunRestDialog(delegate
+            {
+                return DeferralChallenge.TryComplete(FindOverlayOwner(), round,
+                    delegate(Form form) { restDialog = form; }, true, TryEmergencyClose, quiz.Record);
+            }, true);
+            if (passed && schedule.Phase == Phase.Rest && restChallenge == round && !IsSystemOrDevicePaused())
+            {
+                challengeCompleted = true;
+                Refresh(false);
+            }
+        }
+
+        private bool TryEmergencyClose()
+        {
+            if (schedule.Phase != Phase.Rest || !emergencyExits.TryUse(preferences.EmergencyDailyLimit))
+                return false;
+            if (restDialog != null && !restDialog.IsDisposed)
+                restDialog.DialogResult = DialogResult.Cancel;
+            RecordDeferral();
+            return true;
+        }
+
+        private void ResetChallenge()
+        {
+            restChallenge = null;
+            challengeCompleted = false;
+        }
+
+        private void RecordDeferral()
+        {
+            if (preferences.TrackActivity)
+            {
+                var block = EnsureBlock();
+                if (block.Deferrals < int.MaxValue)
+                    block.Deferrals++;
+                SaveCurrentBlock();
+            }
             schedule.Snooze(SnoozeSeconds);
+            ResetChallenge();
             ResetElapsed();
             Refresh(false);
         }
 
-        private void FinishRest()
+        private bool IsSystemOrDevicePaused()
         {
-            if (schedule.Phase != Phase.Rest)
+            return locked || disconnected || suspended || manualPauseUntil > DateTime.UtcNow ||
+                meeting.Evaluate(monitor.Current, Stopwatch.GetTimestamp()) != MeetingHold.Clear;
+        }
+
+        private Form FindOverlayOwner()
+        {
+            Rectangle pointerScreen = Screen.FromPoint(Cursor.Position).Bounds;
+            return overlays.FirstOrDefault(form => form.ContainsFocus) ??
+                overlays.FirstOrDefault(form => form.Bounds == pointerScreen) ?? overlays.FirstOrDefault();
+        }
+
+        private bool RunRestDialog(Func<bool> show, bool keepCounting = false)
+        {
+            restDialogOpen = true;
+            countRestDuringDialog = keepCounting;
+            try { return show(); }
+            finally
+            {
+                restDialog = null;
+                restDialogOpen = false;
+                countRestDuringDialog = false;
+                ResetElapsed();
+                Refresh(false);
+            }
+        }
+
+        private ActivityEntry EnsureBlock()
+        {
+            if (currentBlock == null)
+            {
+                DateTime now = DateTime.Now;
+                currentBlock = new ActivityEntry { Id = Guid.NewGuid(), StartedAt = now, EndedAt = now };
+            }
+            return currentBlock;
+        }
+
+        private void SaveCurrentBlock()
+        {
+            if (preferences.TrackActivity && currentBlock != null)
+                SaveActivity(currentBlock);
+        }
+
+        private void SaveActivity(ActivityEntry entry)
+        {
+            var snapshot = entry.Copy();
+            if (mostRecentBlock == null || mostRecentBlock.EndedAt <= snapshot.EndedAt || mostRecentBlock.Id == snapshot.Id)
+                mostRecentBlock = snapshot;
+            unsavedActivity[snapshot.Id] = snapshot;
+            FlushActivity();
+        }
+
+        private void FlushActivity()
+        {
+            foreach (ActivityEntry entry in unsavedActivity.Values.ToArray())
+            {
+                try
+                {
+                    activity.Save(entry);
+                    unsavedActivity.Remove(entry.Id);
+                }
+                catch (Exception ex)
+                {
+                    if (!IsActivityFileError(ex))
+                        throw;
+                    if (ex is ArgumentException || ex is System.Xml.XmlException)
+                        continue;
+                    return;
+                }
+            }
+        }
+
+        private static bool IsActivityFileError(Exception ex)
+        {
+            return ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException ||
+                ex is System.Security.SecurityException || ex is System.Xml.XmlException || ex is ArgumentException;
+        }
+
+        private ActivityEntry[] ReadActivity()
+        {
+            FlushActivity();
+            ActivityEntry[] saved;
+            try { saved = activity.ReadAll(); }
+            catch (Exception ex)
+            {
+                if (!IsActivityFileError(ex))
+                    throw;
+                MessageBox.Show("暂时无法读取本地活动记录。原文件保留在设置目录。", "活动记录",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                saved = new ActivityEntry[0];
+            }
+            return saved.Where(entry => !unsavedActivity.ContainsKey(entry.Id))
+                .Concat(unsavedActivity.Values).ToArray();
+        }
+
+        private void EditCurrentBlock()
+        {
+            if (!preferences.TrackActivity || schedule.Phase != Phase.Rest || restDialogOpen)
                 return;
-            schedule.Finish();
-            ResetElapsed();
+            var block = EnsureBlock();
+            RunRestDialog(delegate { return ShowActivityEditor(block, FindOverlayOwner()); });
+        }
+
+        private void EditLastBlock()
+        {
+            if (!preferences.TrackActivity || settingsOpen || restDialogOpen)
+                return;
+            if (schedule.Phase == Phase.Rest && overlays.Count > 0 && CanPresentRest())
+            {
+                EditCurrentBlock();
+                return;
+            }
+            RunTrayDialog(delegate
+            {
+                var entry = interruptedDraft ?? mostRecentBlock ??
+                    ReadActivity().OrderByDescending(item => item.EndedAt).FirstOrDefault();
+                if (entry == null)
+                    MessageBox.Show("休息提醒出现后，就可以给最近一轮补记活动。", "活动记录");
+                else
+                {
+                    if (currentBlock != null && currentBlock.Id == entry.Id)
+                        entry = currentBlock;
+                    ShowActivityEditor(entry, null);
+                }
+            });
+        }
+
+        private bool ShowActivityEditor(ActivityEntry entry, Form owner)
+        {
+            if (interruptedDraft != null && interruptedDraft.Id == entry.Id)
+            {
+                var latest = entry.Copy();
+                latest.Category = interruptedDraft.Category;
+                latest.Note = interruptedDraft.Note;
+                latest.WaterRecorded = interruptedDraft.WaterRecorded;
+                latest.WaterAmount = interruptedDraft.WaterAmount;
+                latest.WaterUnit = interruptedDraft.WaterUnit;
+                latest.CupSizeMilliliters = interruptedDraft.CupSizeMilliliters;
+                latest.Movement = interruptedDraft.Movement;
+                entry = latest;
+            }
+            using (var editor = new ActivityEditor(entry, preferences.CupMilliliters))
+            {
+                if (restDialogOpen)
+                {
+                    restDialog = editor;
+                    editor.EmergencyExit = TryEmergencyClose;
+                }
+                if (editor.ShowDialog(owner) != DialogResult.OK || editor.Result == null)
+                    return false;
+                var edited = editor.Result;
+                if (currentBlock != null && currentBlock.Id == edited.Id)
+                    currentBlock = edited;
+                SaveActivity(edited);
+                if (interruptedDraft != null && interruptedDraft.Id == edited.Id)
+                    interruptedDraft = null;
+                return true;
+            }
+        }
+
+        private void OpenReview()
+        {
+            RunTrayDialog(delegate
+            {
+                using (var report = new ReviewForm(ReadActivity()))
+                    report.ShowDialog();
+            });
+        }
+
+        private void RunTrayDialog(Action show)
+        {
+            if (settingsOpen || restDialogOpen)
+                return;
+            settingsOpen = true;
             Refresh(false);
+            try { show(); }
+            finally
+            {
+                settingsOpen = false;
+                ResetElapsed();
+                Refresh(false);
+            }
         }
 
         private void OpenSettings()
         {
-            if (settingsOpen)
+            if (settingsOpen || restDialogOpen)
                 return;
             settingsOpen = true;
             Refresh(false);
@@ -303,10 +656,15 @@ namespace BreakReminder
                         return;
                     Preferences next = form.GetPreferences();
                     next.Save();
+                    if (preferences.TrackActivity && !next.TrackActivity)
+                    {
+                        if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
+                            SaveCurrentBlock();
+                        currentBlock = null;
+                    }
                     preferences = next;
                     schedule.Configure(next.WorkMinutes, next.RestMinutes);
-                    ConfigureMonitoring();
-                    if (startup != form.StartsAtLogin)
+                    if (startup != form.StartsAtLogin || form.StartsAtLogin)
                         ChangeStartup(form.StartsAtLogin);
                 }
             }
@@ -351,6 +709,7 @@ namespace BreakReminder
                 case SessionSwitchReason.RemoteConnect: disconnected = false; break;
                 default: return;
             }
+            Interlocked.Exchange(ref resetMeeting, 1);
             ResetElapsed();
         }
 
@@ -362,10 +721,26 @@ namespace BreakReminder
                 case PowerModes.Resume: suspended = false; break;
                 default: return;
             }
+            Interlocked.Exchange(ref resetMeeting, 1);
             ResetElapsed();
         }
 
         private void ResetElapsed() { Interlocked.Exchange(ref resetTick, 1); }
+
+        private void ExitWithActivity()
+        {
+            if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
+                SaveCurrentBlock();
+            else
+                FlushActivity();
+            if (unsavedActivity.Count > 0 &&
+                MessageBox.Show("有活动记录暂时写不进去。现在退出会丢失这些记录。仍要退出吗？",
+                    "起身休息", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            currentBlock = null;
+            ExitThread();
+        }
 
         private static string FormatTime(double seconds)
         {
@@ -379,6 +754,10 @@ namespace BreakReminder
             if (disposing)
             {
                 timer.Dispose();
+                if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
+                    SaveCurrentBlock();
+                else
+                    FlushActivity();
                 SystemEvents.SessionSwitch -= OnSessionSwitch;
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                 ClearOverlays();
