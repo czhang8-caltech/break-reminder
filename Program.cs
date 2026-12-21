@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.2.0")]
 
 namespace BreakReminder
 {
@@ -682,6 +682,8 @@ namespace BreakReminder
                 latest.WaterUnit = interruptedDraft.WaterUnit;
                 latest.CupSizeMilliliters = interruptedDraft.CupSizeMilliliters;
                 latest.Movement = interruptedDraft.Movement;
+                latest.MovementMinutes = interruptedDraft.MovementMinutes;
+                latest.MovementNote = interruptedDraft.MovementNote;
                 entry = latest;
             }
             using (var editor = new ActivityEditor(entry, preferences.CupMilliliters))

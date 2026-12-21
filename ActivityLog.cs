@@ -14,6 +14,9 @@ namespace BreakReminder
 
     public sealed class ActivityEntry
     {
+        public const int MaximumMovementMinutes = 300;
+        public const int MaximumMovementNoteLength = 200;
+
         public Guid Id { get; set; }
         public DateTime StartedAt { get; set; }
         public DateTime EndedAt { get; set; }
@@ -25,6 +28,8 @@ namespace BreakReminder
         public WaterUnit WaterUnit { get; set; }
         public int CupSizeMilliliters { get; set; }
         public Movement Movement { get; set; }
+        public int MovementMinutes { get; set; }
+        public string MovementNote { get; set; }
         public int Deferrals { get; set; }
         public bool RestCompleted { get; set; }
 
@@ -73,6 +78,9 @@ namespace BreakReminder
                     root.Add(i == index ? updated : WriteEntry(entries[i]));
                 if (index < 0)
                     root.Add(updated);
+                if (root.Elements().Any(element => element.Attribute("movementMinutes") != null ||
+                                                   element.Attribute("movementNote") != null))
+                    root.SetAttributeValue("version", "2");
 
                 string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
                 try
@@ -127,8 +135,9 @@ namespace BreakReminder
                     using (var reader = XmlReader.Create(stream, settings))
                     {
                         XElement root = XDocument.Load(reader).Root;
+                        string version = root == null ? null : (string)root.Attribute("version");
                         if (root == null || root.Name != "activityLog" ||
-                            (string)root.Attribute("version") != "1" || root.Attributes().Count() != 1 ||
+                            (version != "1" && version != "2") || root.Attributes().Count() != 1 ||
                             root.Nodes().OfType<XText>().Any(node => !string.IsNullOrWhiteSpace(node.Value)))
                             throw new FormatException("Unsupported activity log format.");
 
@@ -136,7 +145,7 @@ namespace BreakReminder
                         var entries = new List<ActivityEntry>();
                         foreach (XElement element in root.Elements())
                         {
-                            ActivityEntry entry = ReadEntry(element);
+                            ActivityEntry entry = ReadEntry(element, version == "2");
                             if (!ids.Add(entry.Id))
                                 throw new FormatException("The activity log contains a duplicate entry ID.");
                             entries.Add(entry);
@@ -156,9 +165,12 @@ namespace BreakReminder
             return new InvalidDataException("Could not read the activity log at " + fileName + ".", inner);
         }
 
-        private static ActivityEntry ReadEntry(XElement element)
+        private static ActivityEntry ReadEntry(XElement element, bool hasMovementDetails)
         {
-            if (element.Name != "entry" || element.Attributes().Count() != 13 || element.Nodes().Any())
+            XAttribute movementMinutes = hasMovementDetails ? element.Attribute("movementMinutes") : null;
+            XAttribute movementNote = hasMovementDetails ? element.Attribute("movementNote") : null;
+            int expectedAttributes = 13 + (movementMinutes == null ? 0 : 1) + (movementNote == null ? 0 : 1);
+            if (element.Name != "entry" || element.Attributes().Count() != expectedAttributes || element.Nodes().Any())
                 throw new FormatException("Invalid activity entry.");
 
             var entry = new ActivityEntry
@@ -174,6 +186,8 @@ namespace BreakReminder
                 WaterUnit = ParseEnum<WaterUnit>(RequiredAttribute(element, "waterUnit")),
                 CupSizeMilliliters = XmlConvert.ToInt32(RequiredAttribute(element, "cupSizeMilliliters")),
                 Movement = ParseEnum<Movement>(RequiredAttribute(element, "movement")),
+                MovementMinutes = movementMinutes == null ? 0 : XmlConvert.ToInt32(movementMinutes.Value),
+                MovementNote = movementNote == null ? string.Empty : movementNote.Value,
                 Deferrals = XmlConvert.ToInt32(RequiredAttribute(element, "deferrals")),
                 RestCompleted = XmlConvert.ToBoolean(RequiredAttribute(element, "restCompleted"))
             };
@@ -184,7 +198,7 @@ namespace BreakReminder
         private static XElement WriteEntry(ActivityEntry entry)
         {
             Validate(entry);
-            return new XElement("entry",
+            var element = new XElement("entry",
                 new XAttribute("id", entry.Id.ToString("D")),
                 new XAttribute("started", FormatWallTime(entry.StartedAt)),
                 new XAttribute("ended", FormatWallTime(entry.EndedAt)),
@@ -198,6 +212,11 @@ namespace BreakReminder
                 new XAttribute("movement", entry.Movement),
                 new XAttribute("deferrals", XmlConvert.ToString(entry.Deferrals)),
                 new XAttribute("restCompleted", XmlConvert.ToString(entry.RestCompleted)));
+            if (entry.MovementMinutes > 0)
+                element.Add(new XAttribute("movementMinutes", XmlConvert.ToString(entry.MovementMinutes)));
+            if (!string.IsNullOrEmpty(entry.MovementNote))
+                element.Add(new XAttribute("movementNote", entry.MovementNote));
+            return element;
         }
 
         private static void Validate(ActivityEntry entry)
@@ -213,6 +232,9 @@ namespace BreakReminder
                 entry.Deferrals < 0 || !Enum.IsDefined(typeof(WaterUnit), entry.WaterUnit) ||
                 !Enum.IsDefined(typeof(Movement), entry.Movement))
                 throw new ArgumentException("An activity entry contains an invalid water, movement, or deferral value.", "entry");
+            if (entry.MovementMinutes < 0 || entry.MovementMinutes > ActivityEntry.MaximumMovementMinutes ||
+                (entry.MovementNote != null && entry.MovementNote.Length > ActivityEntry.MaximumMovementNoteLength))
+                throw new ArgumentException("An activity entry contains invalid movement details.", "entry");
         }
 
         private static string RequiredAttribute(XElement element, string name)
@@ -259,6 +281,7 @@ namespace BreakReminder
         public int WaterEntries { get; private set; }
         public int MovementEntries { get; private set; }
         public int MovedBreaks { get; private set; }
+        public int MovementMinutes { get; private set; }
         public int Deferrals { get; private set; }
         public int CompletedBreaks { get; private set; }
 
@@ -292,7 +315,11 @@ namespace BreakReminder
                 {
                     summary.MovementEntries++;
                     if (entry.Movement != Movement.None)
+                    {
                         summary.MovedBreaks++;
+                        if (entry.MovementMinutes > 0)
+                            summary.MovementMinutes += entry.MovementMinutes;
+                    }
                 }
 
                 if (!entry.WaterRecorded)

@@ -392,6 +392,20 @@ namespace BreakReminder
                 Assert(summary.WaterMilliliters == 375 && summary.UncalibratedCups == 0.5m &&
                     summary.WaterEntries == 2 && summary.MovementEntries == 2 && summary.MovedBreaks == 1 &&
                     summary.Deferrals == 3 && summary.CompletedBreaks == 1, "Break tracking totals were inaccurate.");
+                Assert(File.ReadAllText(path).Contains("version=\"1\"") && summary.MovementMinutes == 0,
+                    "Older records without durations should stay in their original format.");
+                entry.MovementMinutes = 6;
+                entry.MovementNote = "走楼梯，然后拉伸";
+                log.Save(entry);
+                var after = log.ReadAll();
+                var exercised = after.Single(item => item.Id == entry.Id);
+                Assert(after.Length == 3 && exercised.MovementMinutes == 6 &&
+                    exercised.MovementNote == "走楼梯，然后拉伸" && exercised.Note == "通关" &&
+                    exercised.CupSizeMilliliters == 250 && exercised.WaterAmount == 1.5m,
+                    "Adding exercise details did not preserve both old and new fields.");
+                var detailed = ActivitySummary.Create(after, day, day.AddDays(1));
+                Assert(detailed.MovedBreaks == 1 && detailed.MovementMinutes == 6 && detailed.Blocks == 2,
+                    "The exercise minutes were lost, duplicated, or confused with work time.");
             }
             finally
             {
@@ -400,7 +414,7 @@ namespace BreakReminder
                 if (File.Exists(path + ".lock"))
                     File.Delete(path + ".lock");
             }
-            Console.WriteLine("Diary: idempotent block updates, day boundary, categories, cups, and movement passed.");
+            Console.WriteLine("Diary: old format, exercise details, same-block updates and period totals passed.");
         }
 
         private static void CheckQuizStreak()
@@ -438,7 +452,8 @@ namespace BreakReminder
                 {
                     Id = Guid.NewGuid(), StartedAt = start, EndedAt = start.AddMinutes(16),
                     ActiveSeconds = 940, Category = "学习", Note = "保留这条备注",
-                    WaterRecorded = true, WaterAmount = 0.5m, WaterUnit = WaterUnit.Cups, CupSizeMilliliters = 280
+                    WaterRecorded = true, WaterAmount = 0.5m, WaterUnit = WaterUnit.Cups, CupSizeMilliliters = 280,
+                    Movement = Movement.Stretch, MovementMinutes = 4, MovementNote = "肩背拉伸"
                 };
                 diary.Save(before);
                 ActivityEntry checkpointBlock = before.Copy();
@@ -462,6 +477,7 @@ namespace BreakReminder
                 var merged = CountdownStore.MergeBlock(restored.Block, diary.ReadAll().Single());
                 Assert(merged.Id == before.Id && merged.Note == before.Note && merged.Category == before.Category &&
                     merged.ActiveSeconds == 1000 && merged.CupSizeMilliliters == 280 &&
+                    merged.MovementMinutes == 4 && merged.MovementNote == "肩背拉伸" &&
                     merged.EndedAt == checkpointBlock.EndedAt, "Checkpoint lost previously saved activity details.");
                 merged.ActiveSeconds += 120;
                 diary.Save(merged);
