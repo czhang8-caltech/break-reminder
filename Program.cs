@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.1.0")]
 
 namespace BreakReminder
 {

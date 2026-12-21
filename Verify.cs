@@ -215,9 +215,13 @@ namespace BreakReminder
                 WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12,
                 EmergencyDailyLimit = 2, Challenge = ChallengeMode.Poetry, TrackActivity = true, CupMilliliters = 275
             };
+            using (var host = new Form { StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen.WorkingArea })
             using (var settings = new SettingsForm(preferences, false))
             {
                 Assert(!settings.Visible, "Settings appeared during verification.");
+                IntPtr parent = host.Handle;
+                uint dpi = GetDpiForWindow(parent);
+                LayOutHiddenWindow(settings, parent, dpi);
                 var tabs = settings.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<TabControl>().Single();
                 var layout = tabs.TabPages[0].Controls.OfType<TableLayoutPanel>().Single();
                 var extras = tabs.TabPages[1].Controls.OfType<TableLayoutPanel>().Single();
@@ -237,6 +241,17 @@ namespace BreakReminder
                 var trackActivity = extras.Controls.OfType<CheckBox>().Single();
                 Assert(challenge.SelectedIndex == 4 && numbers.Length == 2 && numbers[0].Value == 2 &&
                     numbers[1].Value == 275 && trackActivity.Checked, "Challenge or diary settings did not initialize.");
+                int timingGap = CheckSettingsRowSpacing(layout, tabs.TabPages[0], dpi);
+                tabs.SelectedIndex = 1;
+                int extrasGap = CheckSettingsRowSpacing(extras, tabs.TabPages[1], dpi);
+                settings.Size = settings.MinimumSize;
+                settings.PerformLayout();
+                Assert(tabs.TabPages[1].VerticalScroll.Visible, "A short settings window cannot scroll.");
+                CheckEditorInput(numbers[1], tabs.TabPages[1], dpi);
+                var save = (Button)settings.AcceptButton;
+                var saveOrigin = settings.PointToClient(save.PointToScreen(Point.Empty));
+                Assert(settings.ClientRectangle.Contains(new Rectangle(saveOrigin, save.Size)),
+                    "The settings Save button is clipped at minimum size.");
                 values[0].Value = 45;
                 values[1].Value = 8;
                 values[2].Value = 0;
@@ -253,8 +268,33 @@ namespace BreakReminder
                 Assert(settings.AcceptButton.DialogResult == DialogResult.OK &&
                     settings.CancelButton.DialogResult == DialogResult.Cancel,
                     "Settings accept and cancel actions are not set.");
+                Console.WriteLine("Settings: maximum row gaps {0}px / {1}px at {2} DPI. Min-size scrolling and saved values passed.",
+                    timingGap, extrasGap, dpi);
             }
-            Console.WriteLine("Settings: initial values, limits, edits, and dialog actions passed.");
+        }
+
+        private static int CheckSettingsRowSpacing(TableLayoutPanel rows, TabPage page, uint dpi)
+        {
+            rows.PerformLayout();
+            int bottom = -1;
+            int largestGap = 0;
+            for (int row = 0; row < rows.RowCount; row++)
+            {
+                var controls = rows.Controls.Cast<Control>().Where(control => rows.GetRow(control) == row).ToArray();
+                Assert(controls.Length > 0 && controls.All(control => control.Visible && control.Width > 0 && control.Height > 0),
+                    "A settings row was missing or collapsed.");
+                int top = controls.Min(control => control.Top);
+                if (bottom >= 0)
+                {
+                    Assert(top >= bottom, "Two settings rows overlap.");
+                    largestGap = Math.Max(largestGap, top - bottom);
+                }
+                bottom = controls.Max(control => control.Bottom);
+            }
+            Assert(largestGap <= 9 * dpi / 96 && rows.Bottom <= page.ClientSize.Height,
+                string.Format("Settings on '{0}': largest gap {1}px, content bottom {2}px, viewport height {3}px at {4} DPI.",
+                    page.Text, largestGap, rows.Bottom, page.ClientSize.Height, dpi));
+            return largestGap;
         }
 
         private static void CheckPreferenceFile()
@@ -533,11 +573,11 @@ namespace BreakReminder
             IntPtr hwnd = form.Handle;
             SetParent(hwnd, hiddenParent);
             Assert(GetParent(hwnd) == hiddenParent && !IsWindowVisible(hiddenParent),
-                "The diary test could not attach the form to its hidden host.");
+                "The window test could not attach the form to its hidden host.");
             form.Show();
             form.PerformLayout();
             Assert(form.Visible && !IsWindowVisible(hwnd) && GetDpiForWindow(hwnd) == dpi,
-                "Diary window was not laid out invisibly at the host DPI.");
+                "The form was not laid out invisibly at the host DPI.");
         }
 
         private static T EditorControl<T>(ActivityEditor editor, string name) where T : Control

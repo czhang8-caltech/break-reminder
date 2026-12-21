@@ -29,7 +29,7 @@ namespace BreakReminder
             AutoScaleMode = AutoScaleMode.Dpi;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(458, 375);
+            ClientSize = new Size(458, 288);
             var layout = MakeLayout(7);
 
             work = AddMinutes(layout, "工作间隔", 0, preferences.WorkMinutes, Preferences.MaxWorkMinutes);
@@ -38,12 +38,12 @@ namespace BreakReminder
             var meetingProtection = new Label
             {
                 AutoSize = true, Text = "会议保护始终开启",
-                Margin = new Padding(3, 12, 3, 0)
+                Margin = new Padding(3, 5, 3, 0)
             };
             startup = new CheckBox
             {
                 AutoSize = true, Text = "登录 Windows 后启动",
-                Checked = startsAtLogin, Margin = new Padding(3, 10, 3, 4)
+                Checked = startsAtLogin, Margin = new Padding(3, 5, 3, 2)
             };
             AddWide(layout, MakeHint("填 0 可关闭。检测到输入后继续工作计时。", 3), 3);
             AddWide(layout, meetingProtection, 4);
@@ -57,20 +57,20 @@ namespace BreakReminder
             challenge = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, AccessibleName = "挑战类型",
-                Margin = new Padding(3, 9, 3, 5)
+                Anchor = AnchorStyles.Left, Margin = Padding.Empty
             };
             challenge.Items.AddRange(new object[] { "随机混合", "随机数字", "趣味问答", "英语单词", "古诗闪记" });
             challenge.SelectedIndex = System.Array.IndexOf(ChallengeModes, preferences.Challenge);
             if (challenge.SelectedIndex < 0)
                 challenge.SelectedIndex = 0;
-            extras.Controls.Add(new Label { Text = "挑战类型", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
+            extras.Controls.Add(MakeFieldLabel("挑战类型"), 0, 2);
             extras.Controls.Add(challenge, 1, 2);
             extras.SetColumnSpan(challenge, 2);
 
             trackActivity = new CheckBox
             {
                 AutoSize = true, Text = "在本机保存活动时长和休息记录",
-                Checked = preferences.TrackActivity, Margin = new Padding(3, 14, 3, 1)
+                Checked = preferences.TrackActivity, Margin = new Padding(3, 5, 3, 1)
             };
             AddWide(extras, trackActivity, 3);
             AddWide(extras, MakeHint("你可以选择填写活动、饮水和运动。", 22), 4);
@@ -171,7 +171,7 @@ namespace BreakReminder
             var layout = new TableLayoutPanel
             {
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(17, 11, 17, 10),
+                Padding = new Padding(17, 8, 17, 6),
                 ColumnCount = 3, RowCount = rows
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -187,7 +187,7 @@ namespace BreakReminder
             return new Label
             {
                 Text = text, AutoSize = true, ForeColor = SystemColors.GrayText,
-                Margin = new Padding(leftMargin, 4, 3, 0)
+                Margin = new Padding(leftMargin, 1, 3, 0)
             };
         }
 
@@ -197,12 +197,20 @@ namespace BreakReminder
             var number = new NumericUpDown
             {
                 Minimum = min, Maximum = max, Value = value, Width = 72,
-                AccessibleName = label, Margin = new Padding(3, 6, 3, 6)
+                AccessibleName = label, Anchor = AnchorStyles.Left, Margin = Padding.Empty
             };
-            layout.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            layout.Controls.Add(MakeFieldLabel(label), 0, row);
             layout.Controls.Add(number, 1, row);
-            layout.Controls.Add(new Label { Text = unit, AutoSize = true, Anchor = AnchorStyles.Left }, 2, row);
+            layout.Controls.Add(new Label { Text = unit, AutoSize = true, Anchor = AnchorStyles.Left,
+                Margin = new Padding(7, 0, 3, 0) }, 2, row);
             return number;
+        }
+
+        private static Label MakeFieldLabel(string text)
+        {
+            // Let the label size the row. WinForms can rescale spinner margins more than once at high DPI.
+            return new Label { Text = text, AutoSize = true, Anchor = AnchorStyles.Left,
+                Margin = new Padding(3, 4, 10, 4) };
         }
 
         private static void AddWide(TableLayoutPanel layout, Control control, int row)
