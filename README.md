@@ -4,7 +4,7 @@ A Windows tray and macOS menu bar app that reminds you to stand up, look into th
 
 Windows 托盘和 macOS 菜单栏小工具，提醒你起身走动、远眺和喝水。
 
-**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/v1.3.0)** · **[macOS 免费安装指南](macos/README.md)** · [macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)
+**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/latest)** · **[macOS 免费安装指南](macos/README.md)** · [macOS 发布页](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)
 
 ## Windows 下载与使用
 
@@ -15,11 +15,12 @@ Windows 托盘和 macOS 菜单栏小工具，提醒你起身走动、远眺和�
 | 功能 | 默认行为 |
 | --- | --- |
 | 工作与休息 | 工作 50 分钟，休息 3 分钟。时间可分别调整。 |
+| 计时续接 | 从 Windows 1.3.1 起，正常退出会保存剩余倒计时和手动暂停状态。重新打开或升级时继续，关闭期间不计时。 |
 | 无操作时暂停 | 键鼠连续 5 分钟无操作后暂停工作计时，再次输入时继续。可调节或关闭。休息倒计时照常运行。 |
 | 会议优先 | 摄像头或麦克风在用、检测不到状态或读数过期时暂缓提醒。每次全屏前等待触发后的两次空闲读数。设备开始使用时收起已显示的提醒。纯旁听会议可以用托盘「暂停至手动恢复」。 |
 | 推迟与答题 | 休息时可做一道挑战，答对后可继续休息、再来一题，或使用一次普通推迟。每轮有 3 次普通推迟，都需要先做题。`Esc` 的紧急额度单独计数，默认每天 3 次。 |
 | Quiz 连胜 | 趣味问答按第一次提交计当前和最高连胜。首答错误会重置当前连胜。 |
-| 活动记录 | 记录窗可拖边缩放，内容长时滚动。托盘支持日、周、月回顾和随时补记。杯子容量在本机设置。 |
+| 活动记录 | 记录与回顾窗口可拖边缩放，内容长时滚动。托盘支持日、周、月回顾和随时补记。杯子容量在本机设置。 |
 
 程序仅读取 Windows 最后一次输入时间和设备占用状态，无需开启设备、读取音视频或联网。设置和活动记录保存在 `%LOCALAPPDATA%\BreakReminder`，原有 `activity.xml` 仍可直接使用。Windows 可能对未签名的下载显示安全提示。发布页附有文件的 SHA-256。
 

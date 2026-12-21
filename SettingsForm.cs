@@ -1,3 +1,4 @@
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -6,6 +7,7 @@ namespace BreakReminder
     internal sealed class SettingsForm : Form
     {
         private readonly NumericUpDown work;
+        private bool loaded;
         private readonly NumericUpDown rest;
         private readonly NumericUpDown idle;
         private readonly CheckBox startup;
@@ -18,15 +20,17 @@ namespace BreakReminder
 
         public SettingsForm(Preferences preferences, bool startsAtLogin)
         {
+            SuspendLayout();
             Text = "起身休息 · 设置";
-            StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.Manual;
+            Location = Screen.FromPoint(Cursor.Position).WorkingArea.Location;
+            FormBorderStyle = FormBorderStyle.Sizable;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             MaximizeBox = false;
             MinimizeBox = false;
             ClientSize = new Size(458, 375);
-            var layout = MakeLayout(8);
+            var layout = MakeLayout(7);
 
             work = AddMinutes(layout, "工作间隔", 0, preferences.WorkMinutes, Preferences.MaxWorkMinutes);
             rest = AddMinutes(layout, "休息时长", 1, preferences.RestMinutes, Preferences.MaxRestMinutes);
@@ -46,7 +50,7 @@ namespace BreakReminder
             AddWide(layout, MakeHint("设备在用或状态不明时暂缓提醒。纯旁听可手动暂停。", 3), 5);
             AddWide(layout, startup, 6);
 
-            var extras = MakeLayout(8);
+            var extras = MakeLayout(7);
             emergency = AddMinutes(extras, "每日 Esc 紧急退出额度", 0, preferences.EmergencyDailyLimit,
                 Preferences.MaxEmergencyDailyLimit, 0, "次");
             AddWide(extras, MakeHint("本地午夜刷新。设为 0 时关闭紧急退出。", 3), 1);
@@ -77,17 +81,18 @@ namespace BreakReminder
             AddWide(extras, MakeHint("还没量杯子时填 0，先按杯记录。", 3), 6);
 
             var tabs = new TabControl { Dock = DockStyle.Fill };
-            var timingTab = new TabPage("计时");
+            var timingTab = new TabPage("计时") { AutoScroll = true };
             timingTab.Controls.Add(layout);
-            var extrasTab = new TabPage("挑战与记录");
+            var extrasTab = new TabPage("挑战与记录") { AutoScroll = true };
             extrasTab.Controls.Add(extras);
             tabs.TabPages.Add(timingTab);
             tabs.TabPages.Add(extrasTab);
 
             var outer = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, Padding = new Padding(12, 9, 12, 9), ColumnCount = 1, RowCount = 2
+                Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 4), ColumnCount = 1, RowCount = 2
             };
+            outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             outer.Controls.Add(tabs, 0, 0);
@@ -96,8 +101,8 @@ namespace BreakReminder
                 FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill,
                 AutoSize = true, WrapContents = false
             };
-            var save = new Button { Text = "保存", DialogResult = DialogResult.OK, AutoSize = true };
-            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+            var save = MakeButton("保存", DialogResult.OK);
+            var cancel = MakeButton("取消", DialogResult.Cancel);
             buttons.Controls.Add(save);
             buttons.Controls.Add(cancel);
             outer.Controls.Add(buttons, 0, 1);
@@ -105,6 +110,37 @@ namespace BreakReminder
             CancelButton = cancel;
             Controls.Add(outer);
             ReminderTheme.Apply(this, save);
+            ResumeLayout(true);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FitToWorkingArea(Screen.FromControl(this).WorkingArea);
+            loaded = true;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            const int DpiChanged = 0x02E0;
+            base.WndProc(ref message);
+            if (loaded && message.Msg == DpiChanged)
+                FitToWorkingArea(Screen.FromControl(this).WorkingArea, false);
+        }
+
+        internal void FitToWorkingArea(Rectangle area, bool center = true)
+        {
+            float dpiScale = CurrentAutoScaleDimensions.Width / 96f;
+            MinimumSize = new Size(Math.Min(area.Width, (int)Math.Ceiling(300 * dpiScale)),
+                Math.Min(area.Height, (int)Math.Ceiling(180 * dpiScale)));
+
+            int width = Math.Min(Width, area.Width);
+            int height = Math.Min(Height, area.Height);
+            int x = center ? area.Left + (area.Width - width) / 2 :
+                Math.Max(area.Left, Math.Min(Left, area.Right - width));
+            int y = center ? area.Top + (area.Height - height) / 2 :
+                Math.Max(area.Top, Math.Min(Top, area.Bottom - height));
+            Bounds = new Rectangle(x, y, width, height);
         }
 
         public Preferences GetPreferences()
@@ -121,19 +157,28 @@ namespace BreakReminder
 
         public bool StartsAtLogin { get { return startup.Checked; } }
 
+        private static Button MakeButton(string text, DialogResult result)
+        {
+            return new Button
+            {
+                Text = text, DialogResult = result, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(3, 0, 3, 0)
+            };
+        }
+
         private static TableLayoutPanel MakeLayout(int rows)
         {
             var layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, Padding = new Padding(17, 11, 17, 10),
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(17, 11, 17, 10),
                 ColumnCount = 3, RowCount = rows
             };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            for (int row = 1; row < rows; row++)
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            for (int row = 0; row < rows; row++)
                 layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             return layout;
         }
 

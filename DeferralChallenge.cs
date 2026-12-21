@@ -104,13 +104,15 @@ namespace BreakReminder
         }
 
         public static bool TryComplete(IWin32Window owner, Round round, Action<Form> register = null,
-            bool practice = false, Func<bool> onEmergency = null, Action<bool> onFirstQuizAnswer = null)
+            bool practice = false, Func<bool> onEmergency = null, Action<bool> onFirstQuizAnswer = null,
+            Func<bool> canShow = null)
         {
             if (round == null) throw new ArgumentNullException("round");
-            using (var dialog = new ChallengeForm(round, practice, onEmergency, onFirstQuizAnswer))
+            using (var dialog = new ChallengeForm(round, practice, onEmergency, onFirstQuizAnswer, owner))
             {
                 if (owner == null) dialog.StartPosition = FormStartPosition.CenterScreen;
                 if (register != null) register(dialog);
+                if (canShow != null && !canShow()) return false;
                 return dialog.ShowDialog(owner) == DialogResult.OK;
             }
         }
@@ -186,6 +188,9 @@ namespace BreakReminder
             private readonly ComboBox options;
             private readonly Button submit;
             private readonly Button cancel;
+            private readonly Panel body;
+            private readonly TableLayoutPanel content;
+            private readonly IWin32Window ownerWindow;
             private readonly Timer readTimer = new Timer { Interval = 100 };
             private readonly Stopwatch reading = new Stopwatch();
             private readonly string answer;
@@ -200,7 +205,8 @@ namespace BreakReminder
             private bool reviewingPoem;
             private bool emergencyUnavailable;
 
-            public ChallengeForm(Round round, bool practice, Func<bool> onEmergency, Action<bool> onFirstQuizAnswer)
+            public ChallengeForm(Round round, bool practice, Func<bool> onEmergency, Action<bool> onFirstQuizAnswer,
+                IWin32Window ownerWindow)
             {
                 var mode = round.Mode;
                 answer = round.Answer;
@@ -209,6 +215,7 @@ namespace BreakReminder
                 recallFirstLine = round.RecallFirstLine;
                 this.practice = practice;
                 this.onEmergency = onEmergency;
+                this.ownerWindow = ownerWindow;
                 choiceAnswer = mode == ChallengeMode.Quiz || mode == ChallengeMode.Vocabulary;
                 this.onFirstQuizAnswer = mode == ChallengeMode.Quiz ? onFirstQuizAnswer : null;
 
@@ -217,35 +224,72 @@ namespace BreakReminder
                 AutoScaleDimensions = new SizeF(96, 96);
                 AutoScaleMode = AutoScaleMode.Dpi;
                 ClientSize = new Size(410, 296);
+                MinimumSize = new Size(265, 190);
                 StartPosition = FormStartPosition.CenterParent;
-                FormBorderStyle = FormBorderStyle.FixedDialog;
+                FormBorderStyle = FormBorderStyle.Sizable;
                 ShowInTaskbar = false;
                 MaximizeBox = false;
                 MinimizeBox = false;
 
-                prompt = MakeLabel(18, 46);
-                detail = MakeLabel(69, 97);
-                status = MakeLabel(209, 29);
-                input = new TextBox { MaxLength = 48, TabIndex = 0, AccessibleName = "作答" };
-                input.SetBounds(16, 173, 378, 26);
+                body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, TabIndex = 0 };
+                content = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = new Padding(16, 16, 16, 10), ColumnCount = 1, RowCount = 5
+                };
+                content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                for (int row = 0; row < content.RowCount; row++)
+                    content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                prompt = MakeLabel(new Padding(0, 0, 0, 12));
+                detail = MakeLabel(new Padding(0, 0, 0, 10));
+                status = MakeLabel(new Padding(0, 2, 0, 0));
+                input = new TextBox
+                {
+                    MaxLength = 48, TabIndex = 0, AccessibleName = "作答",
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 0, 0, 8)
+                };
                 options = new ComboBox
                 {
                     DropDownStyle = ComboBoxStyle.DropDownList,
                     TabIndex = 0,
-                    AccessibleName = "选择答案"
+                    AccessibleName = "选择答案",
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 0, 0, 8)
                 };
-                options.SetBounds(16, 173, 378, 26);
-                submit = new Button { Text = practice ? "完成" : "确认", TabIndex = 1 };
-                submit.SetBounds(188, 248, 100, 32);
+                content.Controls.Add(prompt, 0, 0);
+                content.Controls.Add(detail, 0, 1);
+                content.Controls.Add(input, 0, 2);
+                content.Controls.Add(options, 0, 3);
+                content.Controls.Add(status, 0, 4);
+                body.Controls.Add(content);
+
+                var footer = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Bottom,
+                    AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = new Padding(8, 3, 8, 10), TabIndex = 1
+                };
+                submit = new Button
+                {
+                    Text = practice ? "完成" : "确认", TabIndex = 0, AutoSize = true,
+                    MinimumSize = new Size(84, 32), Margin = new Padding(2, 3, 2, 3)
+                };
                 submit.Click += Submit;
-                cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, TabIndex = 2 };
-                cancel.SetBounds(294, 248, 100, 32);
+                cancel = new Button
+                {
+                    Text = "取消", DialogResult = DialogResult.Cancel, TabIndex = 1, AutoSize = true,
+                    MinimumSize = new Size(76, 32), Margin = new Padding(2, 3, 2, 3)
+                };
+                footer.Controls.Add(cancel);
+                footer.Controls.Add(submit);
                 AcceptButton = submit;
                 CancelButton = cancel;
-                Controls.AddRange(new Control[] { prompt, detail, input, options, status, submit, cancel });
+                Controls.Add(body);
+                Controls.Add(footer);
 
                 input.Visible = mode == ChallengeMode.Digits;
                 options.Visible = choiceAnswer;
+                detail.Visible = !choiceAnswer;
                 switch (mode)
                 {
                     case ChallengeMode.Digits:
@@ -288,16 +332,56 @@ namespace BreakReminder
                 }
                 else if (mode == ChallengeMode.Poetry)
                 {
-                    detail.Padding = new Padding(10, 7, 6, 0);
+                    detail.Padding = new Padding(10, 7, 10, 7);
                 }
-                ResumeLayout(false);
+                content.SizeChanged += delegate { WrapBodyText(); };
+                ResumeLayout(true);
+                WrapBodyText();
             }
 
-            private static Label MakeLabel(int top, int height)
+            protected override void OnLoad(EventArgs e)
             {
-                var label = new Label { UseMnemonic = false };
-                label.SetBounds(16, top, 378, height);
-                return label;
+                base.OnLoad(e);
+                Screen screen = ownerWindow == null ? Screen.FromControl(this) : Screen.FromHandle(ownerWindow.Handle);
+                FitToWorkingArea(screen.WorkingArea);
+            }
+
+            protected override void OnShown(EventArgs e)
+            {
+                base.OnShown(e);
+                body.ScrollControlIntoView(prompt);
+            }
+
+            private void FitToWorkingArea(Rectangle workArea)
+            {
+                MinimumSize = new Size(Math.Min(MinimumSize.Width, workArea.Width),
+                    Math.Min(MinimumSize.Height, workArea.Height));
+                int width = Math.Min(Width, workArea.Width);
+                int height = Math.Min(Height, workArea.Height);
+                Bounds = new Rectangle(Math.Max(workArea.Left, Math.Min(Left, workArea.Right - width)),
+                    Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - height)), width, height);
+            }
+
+            private void WrapBodyText()
+            {
+                int width = Math.Max(1, content.ClientSize.Width - content.Padding.Horizontal);
+                var maximum = new Size(width, 0);
+                if (prompt.MaximumSize == maximum && detail.MaximumSize == maximum && status.MaximumSize == maximum)
+                    return;
+                content.SuspendLayout();
+                prompt.MaximumSize = maximum;
+                detail.MaximumSize = maximum;
+                status.MaximumSize = maximum;
+                content.ResumeLayout(true);
+            }
+
+            private static Label MakeLabel(Padding margin)
+            {
+                return new Label
+                {
+                    AutoSize = true, UseMnemonic = false, Margin = margin,
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right
+                };
             }
 
             private void StartReading(object sender, EventArgs e)
@@ -311,8 +395,8 @@ namespace BreakReminder
                 var secondsLeft = (int)Math.Ceiling(ReadingSeconds - reading.Elapsed.TotalSeconds);
                 if (secondsLeft > 0)
                 {
-                    status.Text = string.Format("阅读时间还有 {0} 秒", secondsLeft);
-                    if (emergencyUnavailable) status.Text += " · " + EmergencyUnavailable;
+                    string remaining = string.Format("阅读时间还有 {0} 秒", secondsLeft);
+                    status.Text = emergencyUnavailable ? remaining + " · " + EmergencyUnavailable : remaining;
                     return;
                 }
 
@@ -359,6 +443,7 @@ namespace BreakReminder
                         input.Focus();
                         input.SelectAll();
                     }
+                    body.ScrollControlIntoView(status);
                     return;
                 }
 
@@ -375,6 +460,7 @@ namespace BreakReminder
                 input.Visible = false;
                 if (!practice) submit.Text = "继续延期";
                 submit.Focus();
+                body.ScrollControlIntoView(prompt);
             }
 
             protected override bool ProcessCmdKey(ref Message message, Keys keyData)
@@ -385,6 +471,7 @@ namespace BreakReminder
                     {
                         emergencyUnavailable = true;
                         status.Text = EmergencyUnavailable;
+                        body.ScrollControlIntoView(status);
                     }
                     return true;
                 }

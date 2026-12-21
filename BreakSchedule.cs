@@ -58,5 +58,16 @@ namespace BreakReminder
             Phase = Phase.Snooze;
             SecondsLeft = seconds;
         }
+
+        public void Resume(Phase phase, double seconds)
+        {
+            if (phase == Phase.Rest)
+            {
+                Snooze(60);
+                return;
+            }
+            Phase = phase;
+            SecondsLeft = Math.Min(seconds, phase == Phase.Work ? workSeconds : 300);
+        }
     }
 }

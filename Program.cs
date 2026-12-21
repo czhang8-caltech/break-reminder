@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
 
 namespace BreakReminder
 {
@@ -64,6 +64,7 @@ namespace BreakReminder
         private readonly QuizStreak quiz = new QuizStreak();
         private readonly MeetingProtection meeting = new MeetingProtection();
         private readonly ActivityLog activity = new ActivityLog();
+        private readonly CountdownStore countdown = new CountdownStore();
         private readonly Dictionary<Guid, ActivityEntry> unsavedActivity = new Dictionary<Guid, ActivityEntry>();
         private Preferences preferences;
         private ActivityEntry currentBlock;
@@ -85,12 +86,17 @@ namespace BreakReminder
         private bool challengeCompleted;
         private bool inputPaused;
         private bool overlayDisplayFailed;
+        private bool countdownDirty;
+        private bool countdownSaveFailed;
+        private double nextCountdownCheckpoint;
+        private bool exiting;
         private string displayLayout;
 
         public ReminderApp()
         {
             preferences = Preferences.Load();
             schedule = new BreakSchedule(preferences.WorkMinutes, preferences.RestMinutes);
+            RestoreCountdown();
 
             statusItem = new ToolStripMenuItem { Enabled = false };
             resumeItem = new ToolStripMenuItem("恢复计时", null, delegate { ResumeManually(); });
@@ -218,6 +224,8 @@ namespace BreakReminder
                 menuText += Environment.NewLine + "有退出额度暂不能跨重启保存";
             if (quiz.PersistenceProblem)
                 menuText += Environment.NewLine + "答题连胜待保存";
+            if (countdownSaveFailed)
+                menuText += Environment.NewLine + "剩余计时待保存";
             if (overlayDisplayFailed)
                 menuText += Environment.NewLine + "全屏提醒显示失败，将稍后重试";
             if (statusItem.Text != menuText)
@@ -232,6 +240,9 @@ namespace BreakReminder
                 mostRecentBlock != null && mostRecentBlock.RestCompleted &&
                 (!mostRecentBlock.WaterRecorded || mostRecentBlock.Movement == Movement.Unrecorded)
                 ? "补记刚才的饮水和活动…" : "补记最近一轮…";
+            if (advance && countdownDirty && now >= nextCountdownCheckpoint &&
+                (schedule.Phase != Phase.Rest || manualPause) && !restDialogOpen && overlays.Count == 0)
+                SaveCountdown();
         }
 
         private bool CanPresentRest()
@@ -268,11 +279,17 @@ namespace BreakReminder
             if (preferences.TrackActivity && before != Phase.Rest)
             {
                 DateTime now = DateTime.Now;
+                if (currentBlock != null && currentBlock.EndedAt.Date != now.Date)
+                {
+                    SaveCurrentBlock();
+                    currentBlock = null;
+                }
                 var block = EnsureBlock();
                 block.ActiveSeconds += Math.Min(seconds, schedule.SecondsLeft);
                 block.EndedAt = now;
             }
             schedule.Advance(seconds, false);
+            countdownDirty = true;
             if (before != Phase.Rest && schedule.Phase == Phase.Rest)
             {
                 meeting.BeginRestCheck(Stopwatch.GetTimestamp());
@@ -291,7 +308,72 @@ namespace BreakReminder
                     SaveCurrentBlock();
                 }
                 currentBlock = null;
+                RequestCountdownCheckpoint();
             }
+        }
+
+        private void RestoreCountdown()
+        {
+            var checkpoint = countdown.Load();
+            if (checkpoint == null)
+                return;
+            manualPauseUntil = checkpoint.ManualPauseUntil;
+            if (checkpoint.Phase == Phase.Work && checkpoint.WorkMinutes != preferences.WorkMinutes)
+                return;
+
+            var block = checkpoint.Block;
+            if (preferences.TrackActivity && block != null)
+            {
+                ActivityEntry saved = null;
+                try { saved = activity.ReadAll().FirstOrDefault(entry => entry.Id == block.Id); }
+                catch (Exception ex)
+                {
+                    if (!IsActivityFileError(ex))
+                        throw;
+                }
+                // A newer completed rest makes an older in-progress checkpoint obsolete.
+                if (saved != null && saved.RestCompleted)
+                    return;
+                var merged = CountdownStore.MergeBlock(block, saved);
+                if (merged.EndedAt.Date == DateTime.Today)
+                {
+                    currentBlock = merged;
+                    mostRecentBlock = merged.Copy();
+                }
+                else if (merged.ActiveSeconds >= 1 && (saved == null || merged.ActiveSeconds > saved.ActiveSeconds))
+                {
+                    SaveActivity(merged);
+                }
+            }
+            schedule.Resume(checkpoint.Phase, checkpoint.SecondsLeft);
+            RequestCountdownCheckpoint();
+        }
+
+        private void RequestCountdownCheckpoint()
+        {
+            countdownDirty = true;
+            nextCountdownCheckpoint = 0;
+        }
+
+        private void SaveCountdown()
+        {
+            try
+            {
+                countdown.Save(new CountdownCheckpoint
+                {
+                    Phase = schedule.Phase, SecondsLeft = schedule.SecondsLeft,
+                    WorkMinutes = preferences.WorkMinutes, ManualPauseUntil = manualPauseUntil, Block = currentBlock
+                });
+                countdownDirty = false;
+                countdownSaveFailed = false;
+            }
+            catch (Exception ex)
+            {
+                if (!IsActivityFileError(ex))
+                    throw;
+                countdownSaveFailed = true;
+            }
+            nextCountdownCheckpoint = clock.Elapsed.TotalSeconds + 15;
         }
 
         private void DisplayRest()
@@ -338,6 +420,7 @@ namespace BreakReminder
                     ClearOverlays();
                     schedule.Snooze(SnoozeSeconds);
                     ResetChallenge();
+                    RequestCountdownCheckpoint();
                     overlayDisplayFailed = true;
                 }
             }
@@ -385,6 +468,7 @@ namespace BreakReminder
         private void PauseManually(bool untilResumed = false)
         {
             manualPauseUntil = untilResumed ? DateTime.MaxValue : DateTime.UtcNow.AddHours(1);
+            RequestCountdownCheckpoint();
             ResetElapsed();
             Refresh(false);
         }
@@ -392,6 +476,7 @@ namespace BreakReminder
         private void ResumeManually()
         {
             manualPauseUntil = DateTime.MinValue;
+            RequestCountdownCheckpoint();
             ResetElapsed();
             Refresh(false);
         }
@@ -416,7 +501,7 @@ namespace BreakReminder
             bool passed = RunRestDialog(delegate
             {
                 return DeferralChallenge.TryComplete(FindOverlayOwner(), round,
-                    delegate(Form form) { restDialog = form; }, true, TryEmergencyClose, quiz.Record);
+                    delegate(Form form) { restDialog = form; }, true, TryEmergencyClose, quiz.Record, CanPresentRest);
             }, true);
             if (passed && schedule.Phase == Phase.Rest && restChallenge == round && !IsSystemOrDevicePaused())
             {
@@ -452,6 +537,7 @@ namespace BreakReminder
             }
             schedule.Snooze(SnoozeSeconds);
             ResetChallenge();
+            RequestCountdownCheckpoint();
             ResetElapsed();
             Refresh(false);
         }
@@ -554,7 +640,7 @@ namespace BreakReminder
 
         private void EditCurrentBlock()
         {
-            if (!preferences.TrackActivity || schedule.Phase != Phase.Rest || restDialogOpen)
+            if (!preferences.TrackActivity || schedule.Phase != Phase.Rest || restDialogOpen || !CanPresentRest())
                 return;
             var block = EnsureBlock();
             RunRestDialog(delegate { return ShowActivityEditor(block, FindOverlayOwner()); });
@@ -604,6 +690,8 @@ namespace BreakReminder
                 {
                     restDialog = editor;
                     editor.EmergencyExit = TryEmergencyClose;
+                    if (!CanPresentRest())
+                        return false;
                 }
                 if (editor.ShowDialog(owner) != DialogResult.OK || editor.Result == null)
                     return false;
@@ -664,6 +752,7 @@ namespace BreakReminder
                     }
                     preferences = next;
                     schedule.Configure(next.WorkMinutes, next.RestMinutes);
+                    RequestCountdownCheckpoint();
                     if (startup != form.StartsAtLogin || form.StartsAtLogin)
                         ChangeStartup(form.StartsAtLogin);
                 }
@@ -738,7 +827,9 @@ namespace BreakReminder
                     "起身休息", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
-            currentBlock = null;
+            ClearOverlays();
+            SaveCountdown();
+            exiting = true;
             ExitThread();
         }
 
@@ -754,13 +845,18 @@ namespace BreakReminder
             if (disposing)
             {
                 timer.Dispose();
-                if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
-                    SaveCurrentBlock();
-                else
-                    FlushActivity();
                 SystemEvents.SessionSwitch -= OnSessionSwitch;
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                 ClearOverlays();
+                if (countdownDirty)
+                    SaveCountdown();
+                if (!exiting)
+                {
+                    if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
+                        SaveCurrentBlock();
+                    else
+                        FlushActivity();
+                }
                 if (monitor != null)
                     monitor.Dispose();
                 tray.Visible = false;

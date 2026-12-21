@@ -72,6 +72,7 @@ namespace BreakReminder
                 CheckMeetingProtection();
                 CheckSettings();
                 CheckPreferenceFile();
+                CheckCountdownCheckpoint();
                 CheckDeferralLimit();
                 CheckEmergencyLimit();
                 CheckQuizStreak();
@@ -424,6 +425,69 @@ namespace BreakReminder
             Console.WriteLine("Quiz: local streak persistence, reset, and best record passed.");
         }
 
+        private static void CheckCountdownCheckpoint()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".xml");
+            string diaryPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".xml");
+            var diary = new ActivityLog(diaryPath);
+            var store = new CountdownStore(path);
+            DateTime start = new DateTime(2026, 3, 12, 10, 0, 0, DateTimeKind.Local);
+            try
+            {
+                var before = new ActivityEntry
+                {
+                    Id = Guid.NewGuid(), StartedAt = start, EndedAt = start.AddMinutes(16),
+                    ActiveSeconds = 940, Category = "学习", Note = "保留这条备注",
+                    WaterRecorded = true, WaterAmount = 0.5m, WaterUnit = WaterUnit.Cups, CupSizeMilliliters = 280
+                };
+                diary.Save(before);
+                ActivityEntry checkpointBlock = before.Copy();
+                checkpointBlock.EndedAt = start.AddMinutes(17);
+                checkpointBlock.ActiveSeconds = 1000;
+                store.Save(new CountdownCheckpoint
+                {
+                    Phase = Phase.Work, SecondsLeft = 2000.25, WorkMinutes = 50,
+                    ManualPauseUntil = DateTime.MaxValue, Block = checkpointBlock
+                });
+                var restored = new CountdownStore(path).Load();
+                Assert(restored != null && restored.Phase == Phase.Work && restored.SecondsLeft == 2000.25 &&
+                    restored.WorkMinutes == 50 && restored.ManualPauseUntil == DateTime.MaxValue &&
+                    restored.Block.Id == before.Id && restored.Block.ActiveSeconds == 1000,
+                    "A restart lost working time, manual meeting pause, or current block identity.");
+                var schedule = new BreakSchedule(50, 3);
+                schedule.Resume(restored.Phase, restored.SecondsLeft);
+                Assert(schedule.Phase == Phase.Work && schedule.SecondsLeft == 2000.25,
+                    "Reloading counted elapsed wall time or reset the work timer.");
+
+                var merged = CountdownStore.MergeBlock(restored.Block, diary.ReadAll().Single());
+                Assert(merged.Id == before.Id && merged.Note == before.Note && merged.Category == before.Category &&
+                    merged.ActiveSeconds == 1000 && merged.CupSizeMilliliters == 280 &&
+                    merged.EndedAt == checkpointBlock.EndedAt, "Checkpoint lost previously saved activity details.");
+                merged.ActiveSeconds += 120;
+                diary.Save(merged);
+                Assert(diary.ReadAll().Length == 1 && diary.ReadAll()[0].ActiveSeconds == 1120,
+                    "Continuing the same block duplicated or lost timing statistics.");
+
+                store.Save(new CountdownCheckpoint { Phase = Phase.Snooze, SecondsLeft = 94.5, WorkMinutes = 50 });
+                restored = store.Load();
+                schedule.Resume(restored.Phase, restored.SecondsLeft);
+                Assert(schedule.Phase == Phase.Snooze && schedule.SecondsLeft == 94.5 && restored.Block == null,
+                    "Snooze did not resume at the stored value.");
+                schedule.Resume(Phase.Rest, 80);
+                Assert(schedule.Phase == Phase.Snooze && schedule.SecondsLeft == 60,
+                    "An already open rest would immediately restore a full-screen overlay on launch.");
+                File.WriteAllText(path, "<countdown version=\"1\" phase=\"Work\" seconds=\"NaN\" workMinutes=\"50\" />");
+                Assert(store.Load() == null && diary.ReadAll().Single().Note == before.Note,
+                    "Malformed checkpoint was accepted or affected recorded history.");
+            }
+            finally
+            {
+                foreach (string file in new[] { path, diaryPath, diaryPath + ".lock" })
+                    if (File.Exists(file))
+                        File.Delete(file);
+            }
+            Console.WriteLine("Countdown: work/snooze continuity, manual pause, same-block totals, and invalid state passed.");
+        }
         private static void CheckOverlays()
         {
             Screen[] screens = Screen.AllScreens;
@@ -477,8 +541,14 @@ namespace BreakReminder
                     Assert(!later.Enabled, label + " exposed normal postponement before an answer.");
                     overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", true, 3, 3);
                     Assert(later.Enabled, label + " did not unlock normal postponement after an answer.");
+                    foreach (Control child in overlay.Controls)
+                        Assert(overlay.ClientRectangle.Contains(child.Bounds),
+                            label + " three-button state clipped: " + child.Text);
                     overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", true, 0, 1);
                     Assert(!later.Enabled, label + " allowed a fourth ordinary postponement.");
+                    foreach (Control child in overlay.Controls)
+                        Assert(overlay.ClientRectangle.Contains(child.Bounds),
+                            label + " exhausted-quota state clipped: " + child.Text);
                     var action = typeof(OverlayForm).GetMethod("ProcessCmdKey",
                         System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                     Assert((bool)action.Invoke(overlay, new object[] { new Message(), Keys.Escape }) &&

@@ -8,6 +8,25 @@ using System.Windows.Forms;
 
 namespace BreakReminder
 {
+    internal static class DiaryWindow
+    {
+        public static Size ScaleContentMinimum(Form form, int width, int height)
+        {
+            SizeF dpi = form.CurrentAutoScaleDimensions;
+            return new Size((int)Math.Ceiling(width * dpi.Width / 96f), (int)Math.Ceiling(height * dpi.Height / 96f));
+        }
+
+        public static void FitToWorkingArea(Form form, Rectangle workArea)
+        {
+            form.MinimumSize = new Size(Math.Min(form.MinimumSize.Width, workArea.Width),
+                Math.Min(form.MinimumSize.Height, workArea.Height));
+            int width = Math.Min(form.Width, workArea.Width);
+            int height = Math.Min(form.Height, workArea.Height);
+            form.Bounds = new Rectangle(Math.Max(workArea.Left, Math.Min(form.Left, workArea.Right - width)),
+                Math.Max(workArea.Top, Math.Min(form.Top, workArea.Bottom - height)), width, height);
+        }
+    }
+
     internal sealed class ActivityEditor : Form
     {
         private readonly ActivityEntry draft;
@@ -50,9 +69,12 @@ namespace BreakReminder
             MinimizeBox = false;
             ShowInTaskbar = false;
             ClientSize = new Size(470, 440);
-            MinimumSize = new Size(370, 230);
+            MinimumSize = new Size(430, 230);
 
-            var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, TabIndex = 0 };
+            var body = new Panel
+            {
+                Dock = DockStyle.Fill, AutoScroll = true, TabIndex = 0
+            };
 
             var layout = new TableLayoutPanel
             {
@@ -133,7 +155,7 @@ namespace BreakReminder
             var buttons = new FlowLayoutPanel
             {
                 FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill,
-                AutoSize = true, WrapContents = false, Margin = Padding.Empty
+                AutoSize = true, WrapContents = true, Margin = Padding.Empty
             };
             var save = new Button { Text = "保存记录", AutoSize = true, MinimumSize = new Size(92, 31) };
             var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(70, 31) };
@@ -167,22 +189,13 @@ namespace BreakReminder
                 validation.ForeColor = Color.FromArgb(255, 182, 163);
             }
             ResumeLayout(true);
+            body.AutoScrollMinSize = DiaryWindow.ScaleContentMinimum(this, 380, 0);
         }
 
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            FitToWorkingArea(Screen.FromControl(Owner ?? this).WorkingArea);
-        }
-
-        private void FitToWorkingArea(Rectangle workArea)
-        {
-            MinimumSize = new Size(Math.Min(MinimumSize.Width, workArea.Width),
-                Math.Min(MinimumSize.Height, workArea.Height));
-            int width = Math.Min(Width, workArea.Width);
-            int height = Math.Min(Height, workArea.Height);
-            Bounds = new Rectangle(Math.Max(workArea.Left, Math.Min(Left, workArea.Right - width)),
-                Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - height)), width, height);
+            DiaryWindow.FitToWorkingArea(this, Screen.FromControl(Owner ?? this).WorkingArea);
         }
 
         private static Label AddHeading(TableLayoutPanel layout, string text, int row, Padding margin)
@@ -275,6 +288,7 @@ namespace BreakReminder
         public ReviewForm(ActivityEntry[] entries)
         {
             this.entries = entries;
+            SuspendLayout();
             Text = "起身休息 · 活动回顾";
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96, 96);
@@ -284,10 +298,14 @@ namespace BreakReminder
             ClientSize = new Size(534, 474);
             MinimumSize = new Size(370, 310);
 
+            var body = new Panel
+            {
+                Dock = DockStyle.Fill, AutoScroll = true, TabIndex = 0
+            };
             var layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, Padding = new Padding(18, 13, 18, 12),
-                ColumnCount = 2, RowCount = 8
+                Dock = DockStyle.Fill, Padding = new Padding(18, 13, 18, 0),
+                ColumnCount = 2, RowCount = 7
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 47));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 53));
@@ -296,7 +314,6 @@ namespace BreakReminder
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 47));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 53));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var title = new Label { Text = "活动回顾", AutoSize = true, Margin = new Padding(3, 0, 3, 8) };
             AddWide(layout, title, 0);
@@ -339,13 +356,21 @@ namespace BreakReminder
 
             var close = new Button
             {
-                Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = true, Anchor = AnchorStyles.Right,
-                Margin = new Padding(3, 6, 3, 0), MinimumSize = new Size(80, 29)
+                Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = true,
+                MinimumSize = new Size(80, 29)
             };
             close.Click += delegate { Close(); };
-            AddWide(layout, close, 7);
+            var footer = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
+                Padding = new Padding(18, 6, 18, 12), TabIndex = 1
+            };
+            footer.Controls.Add(close);
             CancelButton = close;
-            Controls.Add(layout);
+            body.Controls.Add(layout);
+            Controls.Add(body);
+            Controls.Add(footer);
             ReminderTheme.Apply(this, close);
             title.Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
             if (!SystemInformation.HighContrast)
@@ -360,19 +385,14 @@ namespace BreakReminder
             scope.SelectedIndexChanged += delegate { RefreshReview(); };
             referenceDate.ValueChanged += delegate { RefreshReview(); };
             RefreshReview();
+            ResumeLayout(true);
+            body.AutoScrollMinSize = DiaryWindow.ScaleContentMinimum(this, 370, 375);
         }
 
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            Rectangle workArea = Screen.FromControl(this).WorkingArea;
-            Size fittingSize = new Size(Math.Min(Width, workArea.Width), Math.Min(Height, workArea.Height));
-            if (Size != fittingSize)
-            {
-                Size = fittingSize;
-                Location = new Point(workArea.Left + (workArea.Width - Width) / 2,
-                    workArea.Top + (workArea.Height - Height) / 2);
-            }
+            DiaryWindow.FitToWorkingArea(this, Screen.FromControl(this).WorkingArea);
         }
 
         private void RefreshReview()
