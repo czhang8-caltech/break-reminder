@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -84,6 +85,7 @@ namespace BreakReminder
                 CheckQuizStreak();
                 CheckActivityLog();
                 CheckActivityEditors();
+                CheckActivityReview();
                 CheckOverlays();
                 Console.WriteLine("All break reminder checks passed. No windows were shown.");
                 return 0;
@@ -443,7 +445,7 @@ namespace BreakReminder
                 ActivityEntry worked;
                 using (var edit = new ActivityEditor(entry, 300, ActivityEditorMode.WorkOnly))
                 {
-                    LayOutHiddenEditor(edit, hiddenParent, dpi);
+                    LayOutHiddenWindow(edit, hiddenParent, dpi);
                     Assert(edit.Controls.Find("MovementMinutes", true).Length == 0 &&
                         edit.Controls.Find("WaterStatus", true).Length == 0, "Work entry exposed rest fields.");
                     EditorControl<ComboBox>(edit, "ActivityCategory").Text = "科研学习";
@@ -460,7 +462,7 @@ namespace BreakReminder
                 worked.RestCompleted = true;
                 using (var edit = new ActivityEditor(worked, 350, ActivityEditorMode.RestOnly))
                 {
-                    LayOutHiddenEditor(edit, hiddenParent, dpi);
+                    LayOutHiddenWindow(edit, hiddenParent, dpi);
                     Assert(edit.Controls.Find("ActivityCategory", true).Length == 0 &&
                         edit.Controls.Find("ActivityNote", true).Length == 0, "Rest entry exposed work fields.");
                     var minutes = EditorControl<TextBox>(edit, "MovementMinutes");
@@ -512,7 +514,7 @@ namespace BreakReminder
 
                 using (var edit = new ActivityEditor(entry, 300))
                 {
-                    LayOutHiddenEditor(edit, hiddenParent, dpi);
+                    LayOutHiddenWindow(edit, hiddenParent, dpi);
                     Control category = EditorControl<ComboBox>(edit, "ActivityCategory");
                     Control minutes = EditorControl<TextBox>(edit, "MovementMinutes");
                     Assert(category.PointToScreen(Point.Empty).Y < minutes.PointToScreen(Point.Empty).Y,
@@ -524,18 +526,18 @@ namespace BreakReminder
             }
         }
 
-        private static void LayOutHiddenEditor(ActivityEditor editor, IntPtr hiddenParent, uint dpi)
+        private static void LayOutHiddenWindow(Form form, IntPtr hiddenParent, uint dpi)
         {
             // Use a native hidden parent so WinForms lays out every visible child without presenting a window.
-            editor.TopLevel = false;
-            IntPtr hwnd = editor.Handle;
+            form.TopLevel = false;
+            IntPtr hwnd = form.Handle;
             SetParent(hwnd, hiddenParent);
             Assert(GetParent(hwnd) == hiddenParent && !IsWindowVisible(hiddenParent),
-                "The diary test could not attach the editor to its hidden host.");
-            editor.Show();
-            editor.PerformLayout();
-            Assert(editor.Visible && !IsWindowVisible(hwnd) && GetDpiForWindow(hwnd) == dpi,
-                "Editor was not laid out invisibly at the host DPI.");
+                "The diary test could not attach the form to its hidden host.");
+            form.Show();
+            form.PerformLayout();
+            Assert(form.Visible && !IsWindowVisible(hwnd) && GetDpiForWindow(hwnd) == dpi,
+                "Diary window was not laid out invisibly at the host DPI.");
         }
 
         private static T EditorControl<T>(ActivityEditor editor, string name) where T : Control
@@ -571,6 +573,81 @@ namespace BreakReminder
                 scroll.ClientRectangle.Contains(bounds),
                 string.Format("Editor input {0} is clipped or inaccessible (input {1}, viewport {2}).",
                     input.Name, bounds, scroll.ClientRectangle));
+        }
+
+        private static void CheckActivityReview()
+        {
+            var leapDay = new DateTime(2024, 2, 29);
+            var boundaryEntries = new[]
+            {
+                new ActivityEntry { StartedAt = leapDay.AddDays(-1), EndedAt = leapDay, ActiveSeconds = 1200, Category = " A " },
+                new ActivityEntry { EndedAt = leapDay.AddHours(10), ActiveSeconds = 600 },
+                new ActivityEntry { EndedAt = leapDay.AddDays(1), ActiveSeconds = 900, Category = "B" }
+            };
+            DateTime start;
+            DateTime end;
+            ReviewDates.GetRange(leapDay, ReviewScope.Month, out start, out end);
+            var index = ReviewDates.IndexDays(boundaryEntries);
+            double[] month = ReviewDates.GetDailySeconds(index, start, end);
+            ActivitySummary summary = ActivitySummary.Create(boundaryEntries, start, end);
+            Assert(start == new DateTime(2024, 2, 1) && end == new DateTime(2024, 3, 1) &&
+                month.Length == 29 && month.Last() == 1800 && month.Sum() == summary.ActiveSeconds &&
+                summary.SecondsByCategory["A"] == 1200 && summary.SecondsByCategory["未分类"] == 600,
+                "Leap-day bars and category shares did not agree with the original activity summary.");
+            ReviewDates.GetRange(leapDay, ReviewScope.Week, out start, out end);
+            double[] week = ReviewDates.GetDailySeconds(index, start, end);
+            Assert(start.DayOfWeek == DayOfWeek.Monday && week.Length == 7 && week[3] == 1800 && week[4] == 900,
+                "Week view did not assign blocks to their local end day across a month boundary.");
+
+            DateTime today = DateTime.Today;
+            DateTime first = today.AddDays(1 - today.Day);
+            var entries = new[]
+            {
+                new ActivityEntry { Id = Guid.NewGuid(), EndedAt = today.AddHours(10), ActiveSeconds = 3600, Category = "写作", Note = "Verify Review Today" },
+                new ActivityEntry { EndedAt = first.AddHours(12), ActiveSeconds = 900, Category = "科研学习", Note = "Verify Review First" },
+                new ActivityEntry { EndedAt = today.AddMonths(-1), ActiveSeconds = 600, Movement = Movement.Walk, Note = "Verify Review Earlier" }
+            };
+            using (var host = new Form { StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen.WorkingArea })
+            using (var review = new ReviewForm(entries, entries[0].Id))
+            {
+                IntPtr parent = host.Handle;
+                uint dpi = GetDpiForWindow(parent);
+                LayOutHiddenWindow(review, parent, dpi);
+                var monthChoice = (RadioButton)review.Controls.Find("ReviewScopeMonth", true).Single();
+                var dayChoice = (RadioButton)review.Controls.Find("ReviewScopeDay", true).Single();
+                var range = (Label)review.Controls.Find("ReviewRange", true).Single();
+                var calendar = (ReviewCalendar)review.Controls.Find("ReviewCalendar", true).Single();
+                var bars = (ReviewBars)review.Controls.Find("ReviewBars", true).Single();
+                var donut = (ReviewDonut)review.Controls.Find("ReviewDonut", true).Single();
+                var history = (TextBox)review.Controls.Find("ReviewHistory", true).Single();
+                var scroll = (Panel)review.Controls.Find("ReviewScroll", true).Single();
+                Assert(history.Text.Contains("Verify Review Today") && history.Text.Contains("进行中") &&
+                    !history.Text.Contains("Verify Review Earlier"),
+                    "The initial review did not open on today's work and rest history.");
+                monthChoice.Checked = true;
+                Assert(history.Text.Contains("Verify Review First"), "Month view discarded earlier entries in the same month.");
+                var onKeyDown = typeof(ReviewDateChart).GetMethod("OnKeyDown",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                onKeyDown.Invoke(calendar, new object[] { new KeyEventArgs(Keys.Home) });
+                Assert(dayChoice.Checked && range.Text == first.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) &&
+                    history.Text.Contains("Verify Review First"), "Selecting a calendar date did not open its daily history.");
+                review.Controls.Find("ReviewToday", true).OfType<Button>().Single().PerformClick();
+                Assert(range.Text == today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    "Today did not return the dashboard to the current date.");
+                ReviewDates.GetRange(today, ReviewScope.Week, out start, out end);
+                onKeyDown.Invoke(bars, new object[] { new KeyEventArgs(Keys.Home) });
+                Assert(range.Text == start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    "Selecting a bar did not open the corresponding daily view.");
+
+                review.Size = review.MinimumSize;
+                review.PerformLayout();
+                Assert(scroll.VerticalScroll.Visible && calendar.Width > 200 * dpi / 96 && bars.Width > 200 * dpi / 96 &&
+                    bars.PointToScreen(Point.Empty).Y >= calendar.PointToScreen(Point.Empty).Y + calendar.Height &&
+                    donut.Width > 200 * dpi / 96 && calendar.Height > 150 * dpi / 96 && bars.Height > 150 * dpi / 96 &&
+                    donut.Height > 150 * dpi / 96 && history.Height > 70 * dpi / 96 && ((Button)review.CancelButton).Visible,
+                    "Charts did not stack and remain scrollable at the review window's minimum size.");
+                Console.WriteLine("Activity review: leap-month totals, Monday week, date drill-down and scrolling passed at {0} DPI.", dpi);
+            }
         }
 
         private static void CheckQuizStreak()

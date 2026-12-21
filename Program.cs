@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.3.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
 
 namespace BreakReminder
 {
@@ -768,7 +768,15 @@ namespace BreakReminder
         {
             RunTrayDialog(delegate
             {
-                using (var report = new ReviewForm(ReadActivity()))
+                ActivityEntry[] entries = ReadActivity();
+                Guid? inProgressId = null;
+                if (currentBlock != null && currentBlock.ActiveSeconds > 0 && schedule.Phase != Phase.Rest)
+                {
+                    ActivityEntry snapshot = currentBlock.Copy();
+                    inProgressId = snapshot.Id;
+                    entries = entries.Where(entry => entry.Id != snapshot.Id).Concat(new[] { snapshot }).ToArray();
+                }
+                using (var report = new ReviewForm(entries, inProgressId))
                     report.ShowDialog();
             });
         }
