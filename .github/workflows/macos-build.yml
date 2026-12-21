@@ -1,0 +1,73 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'macos/**'
+      - '.github/workflows/macos-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            machine: arm64
+          - runner: macos-15-intel
+            arch: x64
+            machine: x86_64
+    defaults:
+      run:
+        shell: bash
+        working-directory: macos
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Verify break scheduling
+        run: bash Build.command --verify
+
+      - name: Build app bundle
+        run: bash Build.command
+
+      - name: Verify and package app bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          bundle="build/Break Reminder.app"
+          /usr/bin/codesign --verify --strict --verbose=2 "$bundle"
+          actual_machine="$(/usr/bin/lipo -archs "$bundle/Contents/MacOS/BreakReminder")"
+          if [[ "$actual_machine" != "$EXPECTED_MACHINE" ]]; then
+            printf 'Expected %s but built %s\n' "$EXPECTED_MACHINE" "$actual_machine" >&2
+            exit 1
+          fi
+
+          archive="BreakReminder-macOS-${ARCH}.zip"
+          /usr/bin/ditto -c -k --keepParent "$bundle" "build/$archive"
+          cd build
+          /usr/bin/shasum -a 256 "$archive" > "$archive.sha256"
+
+      - name: Upload macOS build
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: BreakReminder-macOS-${{ matrix.arch }}
+          path: |
+            macos/build/BreakReminder-macOS-${{ matrix.arch }}.zip
+            macos/build/BreakReminder-macOS-${{ matrix.arch }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0

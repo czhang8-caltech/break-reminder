@@ -1,10 +1,12 @@
 # Break Reminder · 起身休息
 
-A Windows tray app that reminds you to stand up, look into the distance, and drink water. When a break starts, all connected displays in the current Windows virtual desktop show a shared countdown. The interface is in Simplified Chinese.
+A Windows tray and macOS menu bar app that reminds you to stand up, look into the distance, and drink water. All connected displays share a break countdown. The interface is in Simplified Chinese.
 
-Windows 托盘小工具。到点在当前虚拟桌面的所有接入显示器上同时全屏提醒，提示起身走动、远眺和喝水。
+Windows 托盘和 macOS 菜单栏小工具，提醒你起身走动、远眺和喝水。
 
-## 下载与使用
+**[Windows 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/v1.0.0)** · **[macOS 下载](https://github.com/czhang8-caltech/break-reminder/releases/tag/macos-v1.0.0)** · [macOS 使用与构建说明](macos/README.md)
+
+## Windows 下载与使用
 
 **[下载 Windows 版](https://github.com/czhang8-caltech/break-reminder/releases/latest)**。在 Release 的 **Assets** 里下载 `BreakReminder.exe` 并运行。支持 Windows 10/11 与 .NET Framework 4.8。程序可以直接运行，也可在托盘设置里选择登录 Windows 后启动。
 
@@ -19,7 +21,7 @@ Windows 托盘小工具。到点在当前虚拟桌面的所有接入显示器上
 
 程序仅读取 Windows 最后一次输入时间和设备占用状态，无需开启设备、读取音视频或联网。本地设置保存在 `%LOCALAPPDATA%\BreakReminder\settings.xml`。Windows 可能对未签名的下载显示安全提示。发布页附有文件的 SHA-256。
 
-## 构建与验证
+## Windows 构建与验证
 
 在命令提示符中运行 `Build.cmd`，生成 `bin\BreakReminder.exe`。使用 Windows 自带的 .NET Framework C# 编译器，无需安装第三方依赖。运行 `Build.cmd verify` 可检查计时、键鼠空闲、设置和隐藏窗口的多屏几何。
 
