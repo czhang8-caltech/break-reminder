@@ -40,6 +40,12 @@ namespace BreakReminder
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool IsWindowVisible(IntPtr window);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr window);
+
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
 
@@ -77,6 +83,7 @@ namespace BreakReminder
                 CheckEmergencyLimit();
                 CheckQuizStreak();
                 CheckActivityLog();
+                CheckActivityEditors();
                 CheckOverlays();
                 Console.WriteLine("All break reminder checks passed. No windows were shown.");
                 return 0;
@@ -415,6 +422,155 @@ namespace BreakReminder
                     File.Delete(path + ".lock");
             }
             Console.WriteLine("Diary: old format, exercise details, same-block updates and period totals passed.");
+        }
+
+        private static void CheckActivityEditors()
+        {
+            Screen screen = Screen.PrimaryScreen;
+            using (var host = new Form { StartPosition = FormStartPosition.Manual, Bounds = screen.WorkingArea })
+            {
+                IntPtr hiddenParent = host.Handle;
+                uint dpi = GetDpiForWindow(hiddenParent);
+                Assert(dpi > 0 && !IsWindowVisible(hiddenParent), "Editor test host is not hidden or has no DPI.");
+                var entry = new ActivityEntry
+                {
+                    Id = Guid.NewGuid(), StartedAt = new DateTime(2026, 3, 13, 9, 0, 0),
+                    EndedAt = new DateTime(2026, 3, 13, 9, 50, 0), ActiveSeconds = 3000, Deferrals = 1,
+                    Category = "写作", Note = "工作初稿", Movement = Movement.Other, MovementMinutes = 2,
+                    MovementNote = "原有活动", WaterRecorded = true, WaterAmount = 0.5m, CupSizeMilliliters = 300
+                };
+
+                ActivityEntry worked;
+                using (var edit = new ActivityEditor(entry, 300, ActivityEditorMode.WorkOnly))
+                {
+                    LayOutHiddenEditor(edit, hiddenParent, dpi);
+                    Assert(edit.Controls.Find("MovementMinutes", true).Length == 0 &&
+                        edit.Controls.Find("WaterStatus", true).Length == 0, "Work entry exposed rest fields.");
+                    EditorControl<ComboBox>(edit, "ActivityCategory").Text = "科研学习";
+                    EditorControl<TextBox>(edit, "ActivityNote").Text = "刚才完成的工作";
+                    edit.AcceptButton.PerformClick();
+                    worked = edit.Result;
+                    Assert(worked != null && worked.Id == entry.Id && worked.ActiveSeconds == 3000 &&
+                        worked.Category == "科研学习" && worked.Note == "刚才完成的工作" &&
+                        worked.MovementMinutes == 2 && worked.MovementNote == "原有活动" &&
+                        worked.WaterRecorded && worked.WaterAmount == 0.5m && worked.CupSizeMilliliters == 300,
+                        "Saving work altered its original block or the existing rest information.");
+                }
+
+                worked.RestCompleted = true;
+                using (var edit = new ActivityEditor(worked, 350, ActivityEditorMode.RestOnly))
+                {
+                    LayOutHiddenEditor(edit, hiddenParent, dpi);
+                    Assert(edit.Controls.Find("ActivityCategory", true).Length == 0 &&
+                        edit.Controls.Find("ActivityNote", true).Length == 0, "Rest entry exposed work fields.");
+                    var minutes = EditorControl<TextBox>(edit, "MovementMinutes");
+                    var movementNote = EditorControl<TextBox>(edit, "MovementNote");
+                    var waterStatus = EditorControl<ComboBox>(edit, "WaterStatus");
+                    var waterAmount = EditorControl<NumericUpDown>(edit, "WaterAmount");
+                    var waterUnit = EditorControl<ComboBox>(edit, "WaterUnit");
+                    Assert(waterStatus.SelectedIndex == 2 && waterAmount.Value == 0.5m,
+                        "The rest form did not restore the original water serving.");
+                    var scroll = FindScrollableParent(minutes);
+                    edit.Size = new Size((int)(675 * dpi / 96), (int)(650 * dpi / 96));
+                    edit.PerformLayout();
+                    CheckEditorInput(minutes, scroll, dpi);
+                    CheckEditorInput(movementNote, scroll, dpi);
+                    Assert(minutes.PointToScreen(Point.Empty).Y < movementNote.PointToScreen(Point.Empty).Y,
+                        "The activity minutes and note are overlapped or out of order.");
+                    Assert(Math.Abs(waterAmount.PointToScreen(Point.Empty).Y - waterUnit.PointToScreen(Point.Empty).Y) < dpi / 12,
+                        "The water amount and unit are on different lines.");
+                    edit.Size = edit.MinimumSize;
+                    edit.PerformLayout();
+                    CheckEditorInput(minutes, scroll, dpi);
+                    CheckEditorInput(waterAmount, scroll, dpi);
+                    CheckEditorInput(waterUnit, scroll, dpi);
+                    var save = (Button)edit.AcceptButton;
+                    Assert(edit.ClientRectangle.Contains(edit.PointToClient(save.PointToScreen(Point.Empty))) &&
+                        save.PointToScreen(Point.Empty).Y >= scroll.PointToScreen(Point.Empty).Y + scroll.Height,
+                        "The save button was clipped by the scrolling body at minimum size.");
+
+                    waterStatus.SelectedIndex = 1;
+                    Assert(edit.CaptureDraft().WaterRecorded && edit.CaptureDraft().WaterAmount == 0,
+                        "Explicit no water was not recorded as zero.");
+                    waterStatus.SelectedIndex = 0;
+                    Assert(!edit.CaptureDraft().WaterRecorded, "No response was counted as a water entry.");
+                    waterStatus.SelectedIndex = 2;
+                    waterAmount.Value = 0;
+                    Assert(!edit.CaptureDraft().WaterRecorded,
+                        "An interrupted drink entry without an amount was relabeled as no water.");
+                    waterAmount.Value = 1.5m;
+                    minutes.Text = "3";
+                    movementNote.Text = "走到楼下再回来";
+                    edit.AcceptButton.PerformClick();
+                    ActivityEntry rested = edit.Result;
+                    Assert(rested != null && rested.Id == worked.Id && rested.ActiveSeconds == 3000 &&
+                        rested.Deferrals == 1 && rested.RestCompleted && rested.Category == worked.Category &&
+                        rested.Note == worked.Note && rested.MovementMinutes == 3 &&
+                        rested.MovementNote == "走到楼下再回来" && rested.WaterAmount == 1.5m &&
+                        rested.CupSizeMilliliters == 300, "Saving rest altered its work block or existing cup calibration.");
+                }
+
+                using (var edit = new ActivityEditor(entry, 300))
+                {
+                    LayOutHiddenEditor(edit, hiddenParent, dpi);
+                    Control category = EditorControl<ComboBox>(edit, "ActivityCategory");
+                    Control minutes = EditorControl<TextBox>(edit, "MovementMinutes");
+                    Assert(category.PointToScreen(Point.Empty).Y < minutes.PointToScreen(Point.Empty).Y,
+                        "Combined backfill did not put the work entry before rest information.");
+                    CheckEditorInput(minutes, FindScrollableParent(minutes), dpi);
+                }
+
+                Console.WriteLine("Diary editors: work and rest fields, minute textbox, water controls and resize passed at {0} DPI.", dpi);
+            }
+        }
+
+        private static void LayOutHiddenEditor(ActivityEditor editor, IntPtr hiddenParent, uint dpi)
+        {
+            // Use a native hidden parent so WinForms lays out every visible child without presenting a window.
+            editor.TopLevel = false;
+            IntPtr hwnd = editor.Handle;
+            SetParent(hwnd, hiddenParent);
+            Assert(GetParent(hwnd) == hiddenParent && !IsWindowVisible(hiddenParent),
+                "The diary test could not attach the editor to its hidden host.");
+            editor.Show();
+            editor.PerformLayout();
+            Assert(editor.Visible && !IsWindowVisible(hwnd) && GetDpiForWindow(hwnd) == dpi,
+                "Editor was not laid out invisibly at the host DPI.");
+        }
+
+        private static T EditorControl<T>(ActivityEditor editor, string name) where T : Control
+        {
+            var control = editor.Controls.Find(name, true).OfType<T>().SingleOrDefault();
+            Assert(control != null && control.Visible, "Missing editor input: " + name);
+            return control;
+        }
+
+        private static ScrollableControl FindScrollableParent(Control control)
+        {
+            for (Control ancestor = control.Parent; ancestor != null; ancestor = ancestor.Parent)
+            {
+                var scroll = ancestor as ScrollableControl;
+                if (scroll != null && scroll.AutoScroll)
+                    return scroll;
+            }
+            throw new InvalidOperationException("Editor fields have no scrolling body.");
+        }
+
+        private static void CheckEditorInput(Control input, ScrollableControl scroll, uint dpi)
+        {
+            scroll.ScrollControlIntoView(input);
+            var bounds = new Rectangle(scroll.PointToClient(input.PointToScreen(Point.Empty)), input.Size);
+            if (bounds.Top < 0 || bounds.Bottom > scroll.ClientRectangle.Bottom)
+            {
+                Assert(scroll.VerticalScroll.Visible, input.Name + " is outside a non-scrolling viewport.");
+                Point offset = scroll.AutoScrollPosition;
+                scroll.AutoScrollPosition = new Point(-offset.X, Math.Max(0, bounds.Top - offset.Y - 8));
+                bounds.Location = scroll.PointToClient(input.PointToScreen(Point.Empty));
+            }
+            Assert(input.Enabled && input.Width >= 36 * dpi / 96 && input.Height >= input.Font.Height &&
+                scroll.ClientRectangle.Contains(bounds),
+                string.Format("Editor input {0} is clipped or inaccessible (input {1}, viewport {2}).",
+                    input.Name, bounds, scroll.ClientRectangle));
         }
 
         private static void CheckQuizStreak()

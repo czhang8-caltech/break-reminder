@@ -40,13 +40,18 @@ namespace BreakReminder
         }
     }
 
+    internal enum ActivityEditorMode { WorkOnly, RestOnly, Combined }
+
     internal sealed class ActivityEditor : Form
     {
         private readonly ActivityEntry draft;
         private readonly int defaultCupMilliliters;
         private readonly ComboBox category;
         private readonly TextBox note;
-        private readonly CheckBox waterRecorded;
+        private const int WaterUnrecorded = 0;
+        private const int WaterNone = 1;
+        private const int WaterDrank = 2;
+        private readonly ComboBox waterStatus;
         private readonly NumericUpDown waterAmount;
         private readonly ComboBox waterUnit;
         private readonly Label cupHint;
@@ -71,11 +76,18 @@ namespace BreakReminder
         }
 
         public ActivityEditor(ActivityEntry draft, int defaultCupMilliliters)
+            : this(draft, defaultCupMilliliters, ActivityEditorMode.Combined)
+        {
+        }
+
+        public ActivityEditor(ActivityEntry draft, int defaultCupMilliliters, ActivityEditorMode mode)
         {
             this.draft = draft.Copy();
             this.defaultCupMilliliters = defaultCupMilliliters;
             SuspendLayout();
-            Text = "起身休息 · 活动记录";
+            string titleText = mode == ActivityEditorMode.WorkOnly ? "刚才做了什么" :
+                mode == ActivityEditorMode.RestOnly ? "刚才怎么休息的" : "补记工作与休息";
+            Text = "起身休息 · " + titleText;
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             AutoScaleDimensions = new SizeF(96, 96);
@@ -83,126 +95,150 @@ namespace BreakReminder
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(470, 500);
+            ClientSize = new Size(480, mode == ActivityEditorMode.WorkOnly ? 245 :
+                mode == ActivityEditorMode.RestOnly ? 442 : 545);
             MinimumSize = new Size(430, 230);
 
             var body = new Panel
             {
-                Dock = DockStyle.Fill, AutoScroll = true, TabIndex = 0
+                Dock = DockStyle.Fill, AutoScroll = true, AutoScrollMargin = new Size(0, 8), TabIndex = 0
             };
 
             var layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(22, 16, 22, 8), ColumnCount = 2, RowCount = 11
+                Name = "ActivityFields", Dock = DockStyle.Top, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(22, 16, 22, 8), ColumnCount = 2
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int row = 0; row < layout.RowCount; row++)
-                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.Controls.Add(layout);
 
-            Label title = AddHeading(layout, "记录这段活动", 0, new Padding(3, 0, 3, 9));
-            Label movementHeading = AddHeading(layout, "起身活动", 1, new Padding(3, 3, 3, 4));
-            var choices = new TableLayoutPanel
-            {
-                AccessibleName = "起身活动类型", AccessibleRole = AccessibleRole.Grouping,
-                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill,
-                Margin = new Padding(0, 0, 0, 5), ColumnCount = 3, RowCount = 2
-            };
-            for (int column = 0; column < choices.ColumnCount; column++)
-                choices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / choices.ColumnCount));
-            for (int row = 0; row < choices.RowCount; row++)
-                choices.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var kinds = new[] { Movement.Unrecorded, Movement.None, Movement.Walk,
-                Movement.Stretch, Movement.WalkAndStretch, Movement.Other };
-            Movement initialMovement = kinds.Contains(draft.Movement) ? draft.Movement : Movement.Unrecorded;
-            movementChoices = new RadioButton[kinds.Length];
-            for (int index = 0; index < kinds.Length; index++)
-            {
-                Movement kind = kinds[index];
-                string caption = DiaryWindow.MovementLabel(kind);
-                var choice = new RadioButton
-                {
-                    AccessibleName = caption, Text = caption, AutoSize = true,
-                    Anchor = AnchorStyles.Left, Tag = kind, Checked = kind == initialMovement
-                };
-                movementChoices[index] = choice;
-                choices.Controls.Add(choice, index % choices.ColumnCount, index / choices.ColumnCount);
-            }
-            layout.Controls.Add(choices, 0, 2);
-            layout.SetColumnSpan(choices, 2);
-
-            movementMinutes = new TextBox
-            {
-                Anchor = AnchorStyles.Left, Width = 74, AccessibleName = "活动时长（分钟，可选）",
-                Text = draft.MovementMinutes > 0 ? draft.MovementMinutes.ToString(CultureInfo.InvariantCulture) : ""
-            };
-            AddField(layout, "分钟数（可选） (&T)", movementMinutes, 3);
-            movementNote = new TextBox
-            {
-                Anchor = AnchorStyles.Left | AnchorStyles.Right, AccessibleName = "活动备注（可选）",
-                MaxLength = ActivityEntry.MaximumMovementNoteLength, Text = draft.MovementNote ?? ""
-            };
-            AddField(layout, "活动备注（可选） (&A)", movementNote, 4);
-            Label activityHeading = AddHeading(layout, "这一段做了什么", 5, new Padding(3, 13, 3, 4));
-
-            category = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDown, Anchor = AnchorStyles.Left | AnchorStyles.Right,
-                AccessibleName = "活动分类", Margin = new Padding(3, 4, 3, 4)
-            };
-            category.Items.AddRange(new object[] { "科研学习", "写作", "会议", "游戏", "其他" });
-            category.Text = draft.Category ?? "";
-            AddField(layout, "分类 (&C)", category, 6);
-
-            note = new TextBox
-            {
-                Anchor = AnchorStyles.Left | AnchorStyles.Right, AccessibleName = "活动简记",
-                Text = draft.Note ?? ""
-            };
-            AddField(layout, "简记 (&N)", note, 7);
-            Label breakHeading = AddHeading(layout, "饮水", 8, new Padding(3, 13, 3, 4));
-
-            waterRecorded = new CheckBox { Text = "记录饮水 (&W)", AutoSize = true, Checked = draft.WaterRecorded, Anchor = AnchorStyles.Left };
-            waterAmount = new NumericUpDown
-            {
-                AccessibleName = "饮水量", Minimum = 0, Maximum = int.MaxValue,
-                DecimalPlaces = 2, Increment = 0.25m, Width = 70,
-                Value = Math.Min(int.MaxValue, Math.Max(0m, draft.WaterAmount))
-            };
-            waterUnit = new ComboBox
-            {
-                AccessibleName = "饮水单位", DropDownStyle = ComboBoxStyle.DropDownList, Width = 72
-            };
-            waterUnit.Items.AddRange(new object[] { "杯", "mL" });
-            waterUnit.SelectedIndex = draft.WaterUnit == WaterUnit.Milliliters ? 1 : 0;
-            var waterControls = new FlowLayoutPanel
-            {
-                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
-                Margin = Padding.Empty
-            };
-            waterControls.Controls.Add(waterAmount);
-            waterControls.Controls.Add(waterUnit);
-            layout.Controls.Add(waterRecorded, 0, 9);
-            layout.Controls.Add(waterControls, 1, 9);
-
-            cupHint = new Label
-            {
-                AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 1, 3, 5)
-            };
-            layout.Controls.Add(cupHint, 1, 10);
-            waterRecorded.CheckedChanged += delegate { UpdateWaterControls(); };
-            waterUnit.SelectedIndexChanged += delegate { UpdateWaterControls(); };
-            UpdateWaterControls();
-
+            int row = 0;
+            Label title = AddHeading(layout, titleText, row++, new Padding(3, 0, 3, 12));
+            var headings = new System.Collections.Generic.List<Label>();
             validation = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Visible = false };
-            foreach (RadioButton choice in movementChoices)
-                choice.CheckedChanged += delegate { UpdateMovementControls(); };
-            UpdateMovementControls();
 
-            foreach (Control input in new Control[] { category, note, movementMinutes, movementNote })
-                input.TextChanged += delegate { validation.Visible = false; };
+            if (mode != ActivityEditorMode.RestOnly)
+            {
+                if (mode == ActivityEditorMode.Combined)
+                    headings.Add(AddHeading(layout, "工作段", row++, new Padding(3, 3, 3, 4)));
+                category = new ComboBox
+                {
+                    Name = "ActivityCategory", DropDownStyle = ComboBoxStyle.DropDown,
+                    AccessibleName = "活动分类"
+                };
+                category.Items.AddRange(new object[] { "科研学习", "写作", "会议", "游戏", "其他" });
+                category.Text = draft.Category ?? "";
+                AddField(layout, "分类 (&C)", category, row++);
+
+                note = new TextBox
+                {
+                    Name = "ActivityNote", AccessibleName = "工作简记", Text = draft.Note ?? ""
+                };
+                AddField(layout, "简记 (&N)", note, row++);
+                category.TextChanged += ClearValidation;
+                note.TextChanged += ClearValidation;
+            }
+
+            if (mode != ActivityEditorMode.WorkOnly)
+            {
+                headings.Add(AddHeading(layout, "起身活动", row++,
+                    new Padding(3, mode == ActivityEditorMode.Combined ? 13 : 3, 3, 4)));
+                var choices = new TableLayoutPanel
+                {
+                    AccessibleName = "起身活动类型", AccessibleRole = AccessibleRole.Grouping,
+                    AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+                    Margin = new Padding(0, 0, 0, 5), ColumnCount = 3, RowCount = 2
+                };
+                for (int column = 0; column < choices.ColumnCount; column++)
+                    choices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / choices.ColumnCount));
+                for (int choiceRow = 0; choiceRow < choices.RowCount; choiceRow++)
+                    choices.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                var kinds = new[] { Movement.Unrecorded, Movement.None, Movement.Walk,
+                    Movement.Stretch, Movement.WalkAndStretch, Movement.Other };
+                Movement initialMovement = kinds.Contains(draft.Movement) ? draft.Movement : Movement.Unrecorded;
+                movementChoices = new RadioButton[kinds.Length];
+                for (int index = 0; index < kinds.Length; index++)
+                {
+                    Movement kind = kinds[index];
+                    string caption = DiaryWindow.MovementLabel(kind);
+                    var choice = new RadioButton
+                    {
+                        AccessibleName = caption, Text = caption, AutoSize = true,
+                        Anchor = AnchorStyles.Left, Tag = kind, Checked = kind == initialMovement
+                    };
+                    movementChoices[index] = choice;
+                    choices.Controls.Add(choice, index % choices.ColumnCount, index / choices.ColumnCount);
+                }
+                layout.Controls.Add(choices, 0, row++);
+                layout.SetColumnSpan(choices, 2);
+
+                movementMinutes = new TextBox
+                {
+                    Name = "MovementMinutes", AccessibleName = "活动时长（分钟，可选）", MaxLength = 3,
+                    Text = draft.MovementMinutes > 0 ? draft.MovementMinutes.ToString(CultureInfo.InvariantCulture) : ""
+                };
+                AddField(layout, "分钟数（可选） (&T)", movementMinutes, row++);
+                movementNote = new TextBox
+                {
+                    Name = "MovementNote", AccessibleName = "活动备注（可选）",
+                    MaxLength = ActivityEntry.MaximumMovementNoteLength, Text = draft.MovementNote ?? ""
+                };
+                AddField(layout, "活动备注（可选） (&A)", movementNote, row++);
+                foreach (RadioButton choice in movementChoices)
+                    choice.CheckedChanged += delegate { UpdateMovementControls(); };
+                UpdateMovementControls();
+                movementMinutes.TextChanged += ClearValidation;
+                movementNote.TextChanged += ClearValidation;
+
+                headings.Add(AddHeading(layout, "饮水", row++, new Padding(3, 13, 3, 4)));
+                waterStatus = new ComboBox
+                {
+                    Name = "WaterStatus", AccessibleName = "是否喝水", DropDownStyle = ComboBoxStyle.DropDownList
+                };
+                waterStatus.Items.AddRange(new object[] { "未记录", "没喝", "喝了" });
+                waterStatus.SelectedIndex = !draft.WaterRecorded ? WaterUnrecorded :
+                    draft.WaterAmount > 0 ? WaterDrank : WaterNone;
+                AddField(layout, "是否喝水 (&W)", waterStatus, row++);
+
+                waterAmount = new NumericUpDown
+                {
+                    Name = "WaterAmount", AccessibleName = "饮水量", Minimum = 0, Maximum = int.MaxValue,
+                    DecimalPlaces = 2, Increment = 0.25m, Dock = DockStyle.Top,
+                    Margin = new Padding(0, 0, 5, 0),
+                    Value = Math.Min(int.MaxValue, Math.Max(0m, draft.WaterAmount))
+                };
+                waterUnit = new ComboBox
+                {
+                    Name = "WaterUnit", AccessibleName = "饮水单位", DropDownStyle = ComboBoxStyle.DropDownList,
+                    Dock = DockStyle.Top, Margin = Padding.Empty
+                };
+                waterUnit.Items.AddRange(new object[] { "杯", "mL" });
+                waterUnit.SelectedIndex = draft.WaterUnit == WaterUnit.Milliliters ? 1 : 0;
+                var waterControls = new TableLayoutPanel
+                {
+                    AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 2, RowCount = 1
+                };
+                waterControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                waterControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64));
+                waterControls.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                waterControls.Controls.Add(waterAmount, 0, 0);
+                waterControls.Controls.Add(waterUnit, 1, 0);
+                AddField(layout, "饮水量 (&V)", waterControls, row++);
+
+                cupHint = new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 1, 3, 5) };
+                layout.Controls.Add(cupHint, 1, row++);
+                waterStatus.SelectedIndexChanged += delegate { UpdateWaterControls(); };
+                waterUnit.SelectedIndexChanged += delegate { UpdateWaterControls(); };
+                waterAmount.TextChanged += ClearValidation;
+                UpdateWaterControls();
+            }
+
+            layout.RowCount = row;
+            for (int fieldRow = 0; fieldRow < row; fieldRow++)
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var buttons = new FlowLayoutPanel
             {
@@ -230,17 +266,14 @@ namespace BreakReminder
             Controls.Add(footer);
             ReminderTheme.Apply(this, save);
             title.Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
-            movementHeading.Font = new Font(Font, FontStyle.Bold);
-            activityHeading.Font = new Font(Font, FontStyle.Bold);
-            breakHeading.Font = new Font(Font, FontStyle.Bold);
-            if (!SystemInformation.HighContrast)
+            foreach (Label heading in headings)
             {
-                movementHeading.ForeColor = ReminderTheme.Accent;
-                activityHeading.ForeColor = ReminderTheme.Accent;
-                breakHeading.ForeColor = ReminderTheme.Accent;
-                cupHint.ForeColor = ReminderTheme.Muted;
-                validation.ForeColor = Color.FromArgb(255, 182, 163);
+                heading.Font = new Font(Font, FontStyle.Bold);
+                if (!SystemInformation.HighContrast)
+                    heading.ForeColor = ReminderTheme.Accent;
             }
+            if (!SystemInformation.HighContrast)
+                validation.ForeColor = Color.FromArgb(255, 182, 163);
             ResumeLayout(true);
             body.AutoScrollMinSize = DiaryWindow.ScaleContentMinimum(this, 380, 0);
         }
@@ -261,6 +294,8 @@ namespace BreakReminder
 
         private static void AddField(TableLayoutPanel layout, string caption, Control input, int row)
         {
+            input.Dock = DockStyle.Top;
+            input.Margin = new Padding(3, 5, 3, 5);
             layout.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
             layout.Controls.Add(input, 1, row);
         }
@@ -276,16 +311,17 @@ namespace BreakReminder
 
         private void UpdateWaterControls()
         {
-            waterAmount.Enabled = waterRecorded.Checked;
-            waterUnit.Enabled = waterRecorded.Checked;
-            if (!waterRecorded.Checked)
-                cupHint.Text = "勾选后可填 0 表示这次没有喝水。";
-            else if (waterUnit.SelectedIndex == 1)
-                cupHint.Text = "填 0 表示这次没有喝水。";
-            else if (CupMilliliters > 0)
-                cupHint.Text = string.Format("1 杯 = {0} mL", CupMilliliters);
-            else
-                cupHint.Text = "这条记录没有杯容量。";
+            bool drank = waterStatus.SelectedIndex == WaterDrank;
+            waterAmount.Enabled = drank;
+            waterUnit.Enabled = drank;
+            cupHint.Text = waterUnit.SelectedIndex == 1 ? "" : CupMilliliters > 0 ?
+                string.Format("1 杯 = {0} mL", CupMilliliters) : "这条记录没有杯容量。";
+            ClearValidation(this, EventArgs.Empty);
+        }
+
+        private void ClearValidation(object sender, EventArgs args)
+        {
+            validation.Visible = false;
         }
 
         private Movement SelectedMovement
@@ -302,7 +338,7 @@ namespace BreakReminder
             bool hasMovement = SelectedMovement != Movement.None;
             movementMinutes.Enabled = hasMovement;
             movementNote.Enabled = hasMovement;
-            validation.Visible = false;
+            ClearValidation(this, EventArgs.Empty);
         }
 
         private bool TryReadMovementMinutes(out int minutes)
@@ -317,17 +353,26 @@ namespace BreakReminder
         private void Save(object sender, EventArgs args)
         {
             int minutes;
-            if (SelectedMovement != Movement.None && !TryReadMovementMinutes(out minutes))
+            if (movementMinutes != null && SelectedMovement != Movement.None && !TryReadMovementMinutes(out minutes))
             {
                 validation.Text = string.Format("请输入 0 至 {0} 的整数分钟数。", ActivityEntry.MaximumMovementMinutes);
                 validation.Visible = true;
                 movementMinutes.Focus();
                 return;
             }
+            if (waterStatus != null && waterStatus.SelectedIndex == WaterDrank && waterAmount.Value <= 0)
+            {
+                validation.Text = "请填写饮水量。";
+                validation.Visible = true;
+                waterAmount.Focus();
+                return;
+            }
 
             ActivityEntry entry = CaptureDraft();
-            if (!ValidateText(entry.Category, category, "分类") || !ValidateText(entry.Note, note, "简记") ||
-                !ValidateText(entry.MovementNote, movementNote, "活动备注"))
+            if (category != null && (!ValidateText(entry.Category, category, "分类") ||
+                    !ValidateText(entry.Note, note, "简记")))
+                return;
+            if (movementNote != null && !ValidateText(entry.MovementNote, movementNote, "活动备注"))
                 return;
 
             Result = entry;
@@ -337,10 +382,16 @@ namespace BreakReminder
         internal ActivityEntry CaptureDraft()
         {
             var entry = draft.Copy();
-            entry.Category = category.Text.Trim();
-            entry.Note = note.Text.Trim();
-            entry.WaterRecorded = waterRecorded.Checked;
-            entry.WaterAmount = entry.WaterRecorded ? waterAmount.Value : 0;
+            if (category != null)
+            {
+                entry.Category = category.Text.Trim();
+                entry.Note = note.Text.Trim();
+            }
+            if (waterStatus == null)
+                return entry;
+
+            entry.WaterAmount = waterStatus.SelectedIndex == WaterDrank ? waterAmount.Value : 0;
+            entry.WaterRecorded = waterStatus.SelectedIndex == WaterNone || entry.WaterAmount > 0;
             entry.WaterUnit = waterUnit.SelectedIndex == 1 ? WaterUnit.Milliliters : WaterUnit.Cups;
             entry.CupSizeMilliliters = entry.WaterAmount > 0 && entry.WaterUnit == WaterUnit.Cups ? CupMilliliters : 0;
             entry.Movement = SelectedMovement;

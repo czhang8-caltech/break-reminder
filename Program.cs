@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.3.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.3.0")]
 
 namespace BreakReminder
 {
@@ -58,6 +58,7 @@ namespace BreakReminder
         private readonly ToolStripMenuItem statusItem;
         private readonly ToolStripMenuItem resumeItem;
         private readonly ToolStripMenuItem restNowItem;
+        private readonly ToolStripMenuItem recordRestItem;
         private readonly ToolStripMenuItem editLastItem;
         private readonly DeferralPolicy deferrals = new DeferralPolicy();
         private readonly EmergencyExitLimit emergencyExits = new EmergencyExitLimit();
@@ -69,7 +70,9 @@ namespace BreakReminder
         private Preferences preferences;
         private ActivityEntry currentBlock;
         private ActivityEntry mostRecentBlock;
-        private ActivityEntry interruptedDraft;
+        private ActivityEntry pendingRestRecord;
+        private ActivityEntry interruptedWorkDraft;
+        private ActivityEntry interruptedRestDraft;
         private MeetingMonitor monitor;
         private DateTime manualPauseUntil;
         private double lastTick;
@@ -82,6 +85,7 @@ namespace BreakReminder
         private bool restDialogOpen;
         private bool countRestDuringDialog;
         private Form restDialog;
+        private ActivityEditorMode restEditorMode;
         private DeferralChallenge.Round restChallenge;
         private bool challengeCompleted;
         private bool inputPaused;
@@ -100,6 +104,7 @@ namespace BreakReminder
 
             statusItem = new ToolStripMenuItem { Enabled = false };
             resumeItem = new ToolStripMenuItem("恢复计时", null, delegate { ResumeManually(); });
+            recordRestItem = new ToolStripMenuItem("记录刚才休息的运动和饮水…", null, delegate { EditCompletedRest(); });
             editLastItem = new ToolStripMenuItem("补记最近一轮…", null, delegate { EditLastBlock(); });
             restNowItem = new ToolStripMenuItem("立即休息", null, delegate { StartRestManually(); });
             menu = new ContextMenuStrip();
@@ -111,6 +116,7 @@ namespace BreakReminder
             menu.Items.Add(resumeItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("活动回顾（日／周／月）…", null, delegate { OpenReview(); });
+            menu.Items.Add(recordRestItem);
             menu.Items.Add(editLastItem);
             menu.Items.Add("设置…", null, delegate { OpenSettings(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -170,11 +176,15 @@ namespace BreakReminder
             bool paused = devicePause || manualPause || sessionPause || inputPause || settingsOpen;
             if (schedule.Phase == Phase.Rest && (devicePause || sessionPause || manualPause))
                 InterruptRest(devicePause);
+            else if (restDialogOpen && restEditorMode == ActivityEditorMode.RestOnly &&
+                restDialog is ActivityEditor && (devicePause || sessionPause || manualPause))
+                InterruptRest(false);
 
             // Discard a discontinuity if Windows did not deliver a power notification.
             bool waitingForRestCheck = schedule.Phase == Phase.Rest && !CanPresentRest();
+            bool restShown = schedule.Phase != Phase.Rest || displayLayout != null;
             if (advance && seconds > 0 && seconds <= 4 && !paused && !waitingForRestCheck &&
-                (!restDialogOpen || countRestDuringDialog))
+                restShown && (!restDialogOpen || countRestDuringDialog))
                 AdvanceSchedule(seconds);
 
             if (!restDialogOpen)
@@ -228,18 +238,21 @@ namespace BreakReminder
                 menuText += Environment.NewLine + "剩余计时待保存";
             if (overlayDisplayFailed)
                 menuText += Environment.NewLine + "全屏提醒显示失败，将稍后重试";
+            bool restRecordReady = preferences.TrackActivity && pendingRestRecord != null && schedule.Phase == Phase.Work;
+            if (restRecordReady)
+                menuText += Environment.NewLine + "休息结束 · 可补记运动和饮水";
             if (statusItem.Text != menuText)
                 statusItem.Text = menuText;
-            string text = "起身休息 · " + status;
+            string text = "起身休息 · " + status + (restRecordReady ? " · 休息待记录" : "");
             if (tray.Text != text)
                 tray.Text = text;
             resumeItem.Enabled = manualPause;
             restNowItem.Enabled = !devicePause && !sessionPause && !manualPause && schedule.Phase != Phase.Rest;
+            recordRestItem.Available = restRecordReady;
+            recordRestItem.Enabled = !devicePause && !sessionPause && !manualPause && !settingsOpen && !restDialogOpen;
             editLastItem.Enabled = preferences.TrackActivity;
-            editLastItem.Text = interruptedDraft != null ? "继续填写休息记录…" :
-                mostRecentBlock != null && mostRecentBlock.RestCompleted &&
-                (!mostRecentBlock.WaterRecorded || mostRecentBlock.Movement == Movement.Unrecorded)
-                ? "补记刚才的饮水和活动…" : "补记最近一轮…";
+            editLastItem.Text = interruptedWorkDraft != null || interruptedRestDraft != null
+                ? "继续填写活动记录…" : "补记最近一轮…";
             if (advance && countdownDirty && now >= nextCountdownCheckpoint &&
                 (schedule.Phase != Phase.Rest || manualPause) && !restDialogOpen && overlays.Count == 0)
                 SaveCountdown();
@@ -256,7 +269,12 @@ namespace BreakReminder
             bool hadOverlay = overlays.Any(overlay => overlay.Visible);
             var editor = restDialog as ActivityEditor;
             if (editor != null && !editor.IsDisposed && editor.Visible && editor.DialogResult == DialogResult.None)
-                interruptedDraft = editor.CaptureDraft();
+            {
+                if (restEditorMode == ActivityEditorMode.WorkOnly)
+                    interruptedWorkDraft = editor.CaptureDraft();
+                else if (restEditorMode == ActivityEditorMode.RestOnly)
+                    interruptedRestDraft = editor.CaptureDraft();
+            }
             if (restDialog != null && !restDialog.IsDisposed)
             {
                 restDialog.DialogResult = DialogResult.Cancel;
@@ -306,6 +324,7 @@ namespace BreakReminder
                     var block = EnsureBlock();
                     block.RestCompleted = true;
                     SaveCurrentBlock();
+                    pendingRestRecord = block.Copy();
                 }
                 currentBlock = null;
                 RequestCountdownCheckpoint();
@@ -591,6 +610,8 @@ namespace BreakReminder
             var snapshot = entry.Copy();
             if (mostRecentBlock == null || mostRecentBlock.EndedAt <= snapshot.EndedAt || mostRecentBlock.Id == snapshot.Id)
                 mostRecentBlock = snapshot;
+            if (pendingRestRecord != null && pendingRestRecord.Id == snapshot.Id)
+                pendingRestRecord = snapshot;
             unsavedActivity[snapshot.Id] = snapshot;
             FlushActivity();
         }
@@ -640,59 +661,88 @@ namespace BreakReminder
 
         private void EditCurrentBlock()
         {
-            if (!preferences.TrackActivity || schedule.Phase != Phase.Rest || restDialogOpen || !CanPresentRest())
+            if (!preferences.TrackActivity || schedule.Phase != Phase.Rest || restDialogOpen ||
+                displayLayout == null || !CanPresentRest())
                 return;
             var block = EnsureBlock();
-            RunRestDialog(delegate { return ShowActivityEditor(block, FindOverlayOwner()); });
+            RunRestDialog(delegate { return ShowActivityEditor(block, FindOverlayOwner(), ActivityEditorMode.WorkOnly); });
+        }
+
+        private void EditCompletedRest()
+        {
+            if (!preferences.TrackActivity || pendingRestRecord == null || settingsOpen || restDialogOpen ||
+                schedule.Phase != Phase.Work || IsSystemOrDevicePaused())
+                return;
+            var block = pendingRestRecord;
+            RunRestDialog(delegate { return ShowActivityEditor(block, null, ActivityEditorMode.RestOnly); });
         }
 
         private void EditLastBlock()
         {
             if (!preferences.TrackActivity || settingsOpen || restDialogOpen)
                 return;
-            if (schedule.Phase == Phase.Rest && overlays.Count > 0 && CanPresentRest())
+            if (schedule.Phase == Phase.Rest)
             {
                 EditCurrentBlock();
                 return;
             }
             RunTrayDialog(delegate
             {
-                var entry = interruptedDraft ?? mostRecentBlock ??
-                    ReadActivity().OrderByDescending(item => item.EndedAt).FirstOrDefault();
+                var draft = interruptedWorkDraft ?? interruptedRestDraft;
+                var entry = draft == null ? mostRecentBlock : FindLatestBlock(draft.Id);
+                if (entry == null)
+                    entry = ReadActivity().OrderByDescending(item => item.EndedAt).FirstOrDefault();
                 if (entry == null)
                     MessageBox.Show("休息提醒出现后，就可以给最近一轮补记活动。", "活动记录");
                 else
                 {
                     if (currentBlock != null && currentBlock.Id == entry.Id)
                         entry = currentBlock;
-                    ShowActivityEditor(entry, null);
+                    ShowActivityEditor(entry, null, ActivityEditorMode.Combined);
                 }
             });
         }
 
-        private bool ShowActivityEditor(ActivityEntry entry, Form owner)
+        private ActivityEntry FindLatestBlock(Guid id)
         {
-            if (interruptedDraft != null && interruptedDraft.Id == entry.Id)
+            if (currentBlock != null && currentBlock.Id == id)
+                return currentBlock;
+            if (pendingRestRecord != null && pendingRestRecord.Id == id)
+                return pendingRestRecord;
+            if (mostRecentBlock != null && mostRecentBlock.Id == id)
+                return mostRecentBlock;
+            return ReadActivity().FirstOrDefault(item => item.Id == id);
+        }
+
+        private bool ShowActivityEditor(ActivityEntry entry, Form owner, ActivityEditorMode mode)
+        {
+            bool editWork = mode != ActivityEditorMode.RestOnly;
+            bool editRest = mode != ActivityEditorMode.WorkOnly;
+            var initial = entry.Copy();
+            if (editWork && interruptedWorkDraft != null && interruptedWorkDraft.Id == entry.Id)
             {
-                var latest = entry.Copy();
-                latest.Category = interruptedDraft.Category;
-                latest.Note = interruptedDraft.Note;
-                latest.WaterRecorded = interruptedDraft.WaterRecorded;
-                latest.WaterAmount = interruptedDraft.WaterAmount;
-                latest.WaterUnit = interruptedDraft.WaterUnit;
-                latest.CupSizeMilliliters = interruptedDraft.CupSizeMilliliters;
-                latest.Movement = interruptedDraft.Movement;
-                latest.MovementMinutes = interruptedDraft.MovementMinutes;
-                latest.MovementNote = interruptedDraft.MovementNote;
-                entry = latest;
+                initial.Category = interruptedWorkDraft.Category;
+                initial.Note = interruptedWorkDraft.Note;
             }
-            using (var editor = new ActivityEditor(entry, preferences.CupMilliliters))
+            if (editRest && interruptedRestDraft != null && interruptedRestDraft.Id == entry.Id)
+            {
+                initial.WaterRecorded = interruptedRestDraft.WaterRecorded;
+                initial.WaterAmount = interruptedRestDraft.WaterAmount;
+                initial.WaterUnit = interruptedRestDraft.WaterUnit;
+                initial.CupSizeMilliliters = interruptedRestDraft.CupSizeMilliliters;
+                initial.Movement = interruptedRestDraft.Movement;
+                initial.MovementMinutes = interruptedRestDraft.MovementMinutes;
+                initial.MovementNote = interruptedRestDraft.MovementNote;
+            }
+            using (var editor = new ActivityEditor(initial, preferences.CupMilliliters, mode))
             {
                 if (restDialogOpen)
                 {
                     restDialog = editor;
-                    editor.EmergencyExit = TryEmergencyClose;
-                    if (!CanPresentRest())
+                    restEditorMode = mode;
+                    if (mode == ActivityEditorMode.WorkOnly)
+                        editor.EmergencyExit = TryEmergencyClose;
+                    if (mode == ActivityEditorMode.RestOnly ? IsSystemOrDevicePaused() : !CanPresentRest())
                         return false;
                 }
                 if (editor.ShowDialog(owner) != DialogResult.OK || editor.Result == null)
@@ -701,8 +751,15 @@ namespace BreakReminder
                 if (currentBlock != null && currentBlock.Id == edited.Id)
                     currentBlock = edited;
                 SaveActivity(edited);
-                if (interruptedDraft != null && interruptedDraft.Id == edited.Id)
-                    interruptedDraft = null;
+                if (editWork && interruptedWorkDraft != null && interruptedWorkDraft.Id == edited.Id)
+                    interruptedWorkDraft = null;
+                if (editRest)
+                {
+                    if (interruptedRestDraft != null && interruptedRestDraft.Id == edited.Id)
+                        interruptedRestDraft = null;
+                    if (pendingRestRecord != null && pendingRestRecord.Id == edited.Id)
+                        pendingRestRecord = null;
+                }
                 return true;
             }
         }
@@ -751,6 +808,7 @@ namespace BreakReminder
                         if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
                             SaveCurrentBlock();
                         currentBlock = null;
+                        pendingRestRecord = null;
                     }
                     preferences = next;
                     schedule.Configure(next.WorkMinutes, next.RestMinutes);
