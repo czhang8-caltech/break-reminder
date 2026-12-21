@@ -166,7 +166,7 @@ namespace BreakReminder
             base.Dispose(disposing);
         }
 
-        private string Describe(int index)
+        protected virtual string Describe(int index)
         {
             return string.Format("{0:M月d日} · {1}", FirstDate.AddDays(index), Duration(Seconds[index]));
         }
@@ -196,25 +196,55 @@ namespace BreakReminder
             Color.FromArgb(40, 88, 79), Color.FromArgb(46, 103, 88), Color.FromArgb(50, 116, 97) };
         private int leadingDays;
         private int rows = 6;
+        private WaterTotals[] water = new WaterTotals[0];
+        private int cupMilliliters;
 
         public ReviewCalendar()
         {
-            AccessibleName = "每日活动日历";
+            AccessibleName = "每日活动和饮水日历";
         }
 
-        public void SetMonth(DateTime selected, IReadOnlyDictionary<DateTime, double> daySeconds)
+        public void SetMonth(DateTime selected, IReadOnlyDictionary<DateTime, double> daySeconds,
+            IReadOnlyDictionary<DateTime, WaterTotals> dayWater = null, int cupMilliliters = 0)
         {
             DateTime first = new DateTime(selected.Year, selected.Month, 1);
             int days = DateTime.DaysInMonth(selected.Year, selected.Month);
             leadingDays = ((int)first.DayOfWeek + 6) % 7;
             rows = (leadingDays + days + 6) / 7;
+            this.cupMilliliters = cupMilliliters;
+            water = new WaterTotals[days];
             var values = new double[days];
             for (int index = 0; index < values.Length; index++)
-                daySeconds.TryGetValue(first.AddDays(index), out values[index]);
+            {
+                DateTime day = first.AddDays(index);
+                daySeconds.TryGetValue(day, out values[index]);
+                if (dayWater != null)
+                    dayWater.TryGetValue(day, out water[index]);
+            }
             SetDates(first, values, selected);
         }
 
         protected override int RowLength { get { return 7; } }
+
+        protected override string Describe(int index)
+        {
+            string activity = base.Describe(index);
+            WaterTotals total = water[index];
+            return activity + (total.Entries == 0 ? " · 饮水未记录" : " · 饮水 " + WaterLabel(total, false));
+        }
+
+        private string WaterLabel(WaterTotals total, bool compact)
+        {
+            decimal cups = total.Cups(cupMilliliters);
+            decimal remainingMl = total.UnconvertedMilliliters(cupMilliliters);
+            string cupText = WaterTotals.FormatAmount(cups) + (compact ? "杯" : " 杯");
+            if (remainingMl == 0)
+                return cupText;
+            if (compact && cups > 0)
+                return cupText + "+";
+            string milliliters = WaterTotals.FormatAmount(remainingMl) + (compact ? "mL" : " mL");
+            return cups > 0 ? cupText + " + " + milliliters : milliliters;
+        }
 
         protected override int IndexAt(Point location)
         {
@@ -236,6 +266,12 @@ namespace BreakReminder
 
             DateTime today = DateTime.Today;
             double maximum = Seconds.DefaultIfEmpty(0).Max();
+            using (var waterFont = new Font(Font.FontFamily, Font.Size * 0.82f, Font.Style))
+                PaintCells(e.Graphics, waterFont, today, maximum, inset);
+        }
+
+        private void PaintCells(Graphics graphics, Font waterFont, DateTime today, double maximum, int inset)
+        {
             for (int index = 0; index < Seconds.Length; index++)
             {
                 int cell = index + leadingDays;
@@ -244,21 +280,33 @@ namespace BreakReminder
                 bool selected = index == Selection;
                 double seconds = Seconds[index];
                 if (selected)
-                    Fill(e.Graphics, Accent, bounds);
+                    Fill(graphics, Accent, bounds);
                 else if (seconds > 0 && !SystemInformation.HighContrast)
                 {
                     int level = Math.Min(HeatColors.Length - 1, (int)(seconds / maximum * HeatColors.Length));
-                    Fill(e.Graphics, HeatColors[level], bounds);
+                    Fill(graphics, HeatColors[level], bounds);
                 }
                 if (isToday || index == Hovered)
-                    Outline(e.Graphics, selected ? AccentInk : Accent, bounds);
-                TextRenderer.DrawText(e.Graphics, (index + 1).ToString(CultureInfo.CurrentCulture), Font, bounds,
+                    Outline(graphics, selected ? AccentInk : Accent, bounds);
+                Rectangle dateBounds = bounds;
+                WaterTotals total = water[index];
+                int requiredHeight = Font.Height + waterFont.Height + Space(3);
+                bool showWater = total.Entries > 0 && bounds.Height >= requiredHeight;
+                if (showWater)
+                {
+                    int top = bounds.Top + (bounds.Height - requiredHeight) / 2;
+                    dateBounds = new Rectangle(bounds.X, top, bounds.Width, Font.Height);
+                    var waterBounds = new Rectangle(bounds.X, dateBounds.Bottom, bounds.Width, waterFont.Height + Space(2));
+                    TextRenderer.DrawText(graphics, WaterLabel(total, true), waterFont, waterBounds,
+                        selected ? AccentInk : Ink, Centered);
+                }
+                TextRenderer.DrawText(graphics, (index + 1).ToString(CultureInfo.CurrentCulture), Font, dateBounds,
                     selected ? AccentInk : Ink, Centered);
-                if (seconds > 0 && (SystemInformation.HighContrast || selected))
-                    Fill(e.Graphics, selected ? AccentInk : Ink, new Rectangle(bounds.Left + (bounds.Width - inset) / 2,
+                if (!showWater && seconds > 0 && (SystemInformation.HighContrast || selected))
+                    Fill(graphics, selected ? AccentInk : Ink, new Rectangle(bounds.Left + (bounds.Width - inset) / 2,
                         bounds.Bottom - Space(4), inset, Space(1)));
                 if (selected && Focused && bounds.Width > 6 && bounds.Height > 6)
-                    ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(bounds, -3, -3), AccentInk, Accent);
+                    ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(bounds, -3, -3), AccentInk, Accent);
             }
         }
 

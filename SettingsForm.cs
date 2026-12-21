@@ -15,6 +15,8 @@ namespace BreakReminder
         private readonly ComboBox challenge;
         private readonly CheckBox trackActivity;
         private readonly NumericUpDown cup;
+        private readonly NumericUpDown waterGoal;
+        private readonly NumericUpDown standingGoal;
         private static readonly ChallengeMode[] ChallengeModes = { ChallengeMode.Mixed, ChallengeMode.Digits,
             ChallengeMode.Quiz, ChallengeMode.Vocabulary, ChallengeMode.Poetry };
 
@@ -80,13 +82,24 @@ namespace BreakReminder
             trackActivity.CheckedChanged += delegate { cup.Enabled = trackActivity.Checked; };
             AddWide(extras, MakeHint("还没量杯子时填 0，先按杯记录。", 3), 6);
 
+            var goals = MakeLayout(4);
+            waterGoal = AddMinutes(goals, "每日饮水目标", 0, preferences.WaterGoalCups,
+                Preferences.MaxWaterGoalCups, 0, "杯");
+            AddWide(goals, MakeHint("填 0 只统计杯数。毫升按常用杯容量换算。", 3), 1);
+            standingGoal = AddMinutes(goals, "每日站立办公目标", 2, preferences.StandingGoal,
+                Preferences.MaxStandingGoal, 0, "段");
+            AddWide(goals, MakeHint("填 0 关闭。每坐完两段会提示下一段站立。", 3), 3);
+
             var tabs = new TabControl { Dock = DockStyle.Fill };
             var timingTab = new TabPage("计时") { AutoScroll = true };
             timingTab.Controls.Add(layout);
             var extrasTab = new TabPage("挑战与记录") { AutoScroll = true };
             extrasTab.Controls.Add(extras);
+            var goalsTab = new TabPage("目标") { AutoScroll = true };
+            goalsTab.Controls.Add(goals);
             tabs.TabPages.Add(timingTab);
             tabs.TabPages.Add(extrasTab);
+            tabs.TabPages.Add(goalsTab);
 
             var outer = new TableLayoutPanel
             {
@@ -151,7 +164,9 @@ namespace BreakReminder
                 EmergencyDailyLimit = (int)emergency.Value,
                 Challenge = ChallengeModes[challenge.SelectedIndex],
                 TrackActivity = trackActivity.Checked,
-                CupMilliliters = (int)cup.Value
+                CupMilliliters = (int)cup.Value,
+                WaterGoalCups = (int)waterGoal.Value,
+                StandingGoal = (int)standingGoal.Value
             };
         }
 

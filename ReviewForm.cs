@@ -45,11 +45,68 @@ namespace BreakReminder
         }
     }
 
+    internal struct WaterTotals
+    {
+        public decimal RecordedCups { get; private set; }
+        public decimal MeasuredMilliliters { get; private set; }
+        public decimal KnownMilliliters { get; private set; }
+        public int Entries { get; private set; }
+
+        public decimal Cups(int cupMilliliters)
+        {
+            return RecordedCups + (cupMilliliters > 0 ? MeasuredMilliliters / cupMilliliters : 0);
+        }
+
+        public decimal UnconvertedMilliliters(int cupMilliliters)
+        {
+            return cupMilliliters > 0 ? 0 : MeasuredMilliliters;
+        }
+
+        public static WaterTotals Summarize(IEnumerable<ActivityEntry> entries)
+        {
+            var totals = new WaterTotals();
+            foreach (ActivityEntry entry in entries)
+                if (entry.WaterRecorded)
+                    totals.Add(entry);
+            return totals;
+        }
+
+        public static IReadOnlyDictionary<DateTime, WaterTotals> IndexDays(IEnumerable<ActivityEntry> entries)
+        {
+            return entries.Where(entry => entry.WaterRecorded)
+                .GroupBy(entry => ActivityLog.AsWallTime(entry.EndedAt).Date)
+                .ToDictionary(group => group.Key, group => Summarize(group));
+        }
+
+        private void Add(ActivityEntry entry)
+        {
+            Entries++;
+            if (entry.WaterUnit == WaterUnit.Cups)
+            {
+                RecordedCups += entry.WaterAmount;
+                KnownMilliliters += entry.WaterAmount * entry.CupSizeMilliliters;
+            }
+            else
+            {
+                MeasuredMilliliters += entry.WaterAmount;
+                KnownMilliliters += entry.WaterAmount;
+            }
+        }
+
+        public static string FormatAmount(decimal value)
+        {
+            return value > 0 && value < 0.01m ? "<0.01" : value.ToString("0.##", CultureInfo.CurrentCulture);
+        }
+    }
+
     internal sealed class ReviewForm : Form
     {
         private readonly ActivityEntry[] entries;
         private readonly Guid? inProgressId;
         private readonly IReadOnlyDictionary<DateTime, double> daySeconds;
+        private readonly IReadOnlyDictionary<DateTime, WaterTotals> dayWater;
+        private readonly int cupMilliliters;
+        private readonly int waterGoalCups;
         private readonly Panel body;
         private readonly RadioButton[] scopeChoices = new RadioButton[3];
         private readonly Label range;
@@ -73,11 +130,14 @@ namespace BreakReminder
         private ReviewScope scope = ReviewScope.Day;
         private bool refreshing;
 
-        public ReviewForm(ActivityEntry[] entries, Guid? inProgressId = null)
+        public ReviewForm(ActivityEntry[] entries, Guid? inProgressId = null, int cupMilliliters = 0, int waterGoalCups = 0)
         {
             this.entries = entries.OrderByDescending(entry => ActivityLog.AsWallTime(entry.EndedAt)).ToArray();
             this.inProgressId = inProgressId;
+            this.cupMilliliters = cupMilliliters;
+            this.waterGoalCups = waterGoalCups;
             daySeconds = ReviewDates.IndexDays(entries);
+            dayWater = WaterTotals.IndexDays(entries);
             SuspendLayout();
             Text = "起身休息 · 活动回顾";
             StartPosition = FormStartPosition.CenterScreen;
@@ -125,7 +185,7 @@ namespace BreakReminder
             AddRow(layout, metrics);
 
             dates = MakeTable(2, Padding.Empty);
-            calendarCard = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 6, 6), Height = 285 };
+            calendarCard = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 6, 6), Height = 319 };
             var monthActions = MakeActions();
             monthActions.MinimumSize = new Size(0, 38);
             previousMonth = MakeButton("‹", "上一个日历月", delegate { StepDate(-1, true); });
@@ -135,7 +195,7 @@ namespace BreakReminder
             calendar = new ReviewCalendar { Name = "ReviewCalendar", Dock = DockStyle.Fill };
             calendarCard.Controls.Add(calendar);
             calendarCard.Controls.Add(monthActions);
-            barsCard = new Panel { Dock = DockStyle.Fill, Margin = new Padding(6, 4, 0, 6), Height = 285 };
+            barsCard = new Panel { Dock = DockStyle.Fill, Margin = new Padding(6, 4, 0, 6), Height = 319 };
             barsHeading = MakeHeading("");
             barsHeading.Location = new Point(0, 7);
             var barsHeader = new Panel { Dock = DockStyle.Top, Height = 38 };
@@ -312,7 +372,7 @@ namespace BreakReminder
             previousMonth.Enabled = selected.Year > 1 || selected.Month > 1;
             nextMonth.Enabled = selected.Year < today.Year || selected.Month < today.Month;
             month.Text = selected.ToString("yyyy 年 M 月", CultureInfo.InvariantCulture);
-            calendar.SetMonth(selected, daySeconds);
+            calendar.SetMonth(selected, daySeconds, dayWater, cupMilliliters);
 
             DateTime barsStart = start;
             DateTime barsEnd = end;
@@ -323,12 +383,7 @@ namespace BreakReminder
 
             ActivitySummary summary = ActivitySummary.Create(entries, start, end);
             SetMetric(0, FormatDuration(summary.ActiveSeconds), string.Format("{0} 段记录", summary.Blocks));
-            string water = string.Format("{0:0.##} mL", summary.WaterMilliliters);
-            if (summary.UncalibratedCups > 0)
-                water += string.Format(" + {0:0.##} 杯", summary.UncalibratedCups);
-            SetMetric(1, water, summary.UncalibratedCups > 0
-                ? string.Format("{0} 段 · 杯数未换算", summary.WaterEntries)
-                : string.Format("{0} 段有饮水记录", summary.WaterEntries));
+            ShowWaterMetric(start, end);
             SetMetric(2, string.Format("{0} 次 · {1} 分钟", summary.MovedBreaks, summary.MovementMinutes),
                 string.Format("{0} 段有活动记录", summary.MovementEntries));
             SetMetric(3, string.Format("完成 {0} 次", summary.CompletedBreaks),
@@ -338,6 +393,35 @@ namespace BreakReminder
             history.Text = FormatHistory(start, end);
             history.SelectionStart = 0;
             history.ScrollToCaret();
+        }
+
+        private void ShowWaterMetric(DateTime start, DateTime end)
+        {
+            WaterTotals total = WaterTotals.Summarize(entries.Where(entry =>
+            {
+                DateTime endedAt = ActivityLog.AsWallTime(entry.EndedAt);
+                return endedAt >= start && endedAt < end;
+            }));
+            decimal cups = total.Cups(cupMilliliters);
+            decimal unconverted = total.UnconvertedMilliliters(cupMilliliters);
+            string amount = total.Entries == 0 ? "未记录" : WaterTotals.FormatAmount(cups) + " 杯";
+            if (unconverted > 0)
+                amount = (cups > 0 ? amount + " + " : "") + WaterTotals.FormatAmount(unconverted) + " mL";
+
+            string detail = string.Format("{0} 段有饮水记录", total.Entries);
+            if (total.KnownMilliliters > 0)
+                detail = string.Format("已知体积 {0} mL", WaterTotals.FormatAmount(total.KnownMilliliters));
+            if (waterGoalCups > 0)
+            {
+                WaterTotals day;
+                dayWater.TryGetValue(selected, out day);
+                string progress = day.Entries == 0 ? "未记录" : WaterTotals.FormatAmount(day.Cups(cupMilliliters)) + " 杯";
+                if (day.UnconvertedMilliliters(cupMilliliters) > 0)
+                    progress += "（mL 未折算）";
+                detail += Environment.NewLine + string.Format("{0:M月d日} · {1} / {2} 杯",
+                    selected, progress, waterGoalCups);
+            }
+            SetMetric(1, amount, detail);
         }
 
         private string FormatHistory(DateTime start, DateTime end)

@@ -12,6 +12,8 @@ namespace BreakReminder
         public const int MaxIdleMinutes = 30;
         public const int MaxEmergencyDailyLimit = 10;
         public const int MaxCupMilliliters = 3000;
+        public const int MaxStandingGoal = 10;
+        public const int MaxWaterGoalCups = 30;
         public int WorkMinutes = 50;
         public int RestMinutes = 3;
         public int IdleMinutes = 5;
@@ -19,6 +21,8 @@ namespace BreakReminder
         public ChallengeMode Challenge = ChallengeMode.Mixed;
         public bool TrackActivity = true;
         public int CupMilliliters;
+        public int StandingGoal = 2;
+        public int WaterGoalCups;
 
         private static readonly string DefaultFile = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -50,6 +54,10 @@ namespace BreakReminder
                         preferences.Challenge = challenge;
                     preferences.CupMilliliters = ReadMinutes(reader.GetAttribute("cupMilliliters"),
                         0, MaxCupMilliliters, 0);
+                    preferences.StandingGoal = ReadMinutes(reader.GetAttribute("standingGoal"),
+                        2, MaxStandingGoal, 0);
+                    preferences.WaterGoalCups = ReadMinutes(reader.GetAttribute("waterGoalCups"),
+                        0, MaxWaterGoalCups, 0);
                 }
             }
             catch (IOException) { }
@@ -76,6 +84,8 @@ namespace BreakReminder
                     writer.WriteAttributeString("challenge", Challenge.ToString());
                     writer.WriteAttributeString("trackActivity", XmlConvert.ToString(TrackActivity));
                     writer.WriteAttributeString("cupMilliliters", XmlConvert.ToString(CupMilliliters));
+                    writer.WriteAttributeString("standingGoal", XmlConvert.ToString(StandingGoal));
+                    writer.WriteAttributeString("waterGoalCups", XmlConvert.ToString(WaterGoalCups));
                     writer.WriteEndElement();
                 }
                 if (File.Exists(fileName))

@@ -27,16 +27,18 @@ namespace BreakReminder
         private readonly Button challenge;
         private readonly Button record;
         private readonly LinkLabel emergency;
+        private readonly LinkLabel standing;
         private Font[] fonts;
         private float scale;
         private double fraction = 1;
         private bool showLater;
+        private bool showStanding;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr window);
 
         public OverlayForm(Rectangle bounds, bool activate, Action snooze, Action beginChallenge,
-            Action emergencyClose, Action recordActivity = null)
+            Action emergencyClose, Action recordActivity = null, Action planStanding = null)
         {
             this.activate = activate;
             hasRecord = recordActivity != null;
@@ -77,8 +79,16 @@ namespace BreakReminder
                 AutoSize = false, UseMnemonic = false
             };
             emergency.LinkClicked += delegate { emergencyClose(); };
+            standing = new LinkLabel
+            {
+                Name = "PlanStanding", TextAlign = ContentAlignment.MiddleCenter, LinkColor = Accent,
+                ActiveLinkColor = Foreground, VisitedLinkColor = Accent,
+                AutoSize = false, UseMnemonic = false, Visible = false
+            };
+            if (planStanding != null)
+                standing.LinkClicked += delegate { planStanding(); };
             Controls.AddRange(new Control[] { title, clock, track, instructions, preview, challenge, later, record,
-                deferrals, quizSummary, emergency });
+                deferrals, quizSummary, emergency, standing });
             Bounds = bounds;
             ResumeLayout(false);
             Arrange();
@@ -118,6 +128,17 @@ namespace BreakReminder
                 clock.Text = countdown;
             fraction = Math.Max(0, Math.Min(1, seconds / totalSeconds));
             UpdateProgress();
+        }
+
+        public void UpdateStanding(bool suggest, bool planned)
+        {
+            bool visible = suggest || planned;
+            SetText(standing, planned ? "已安排下一段站立办公 · 点击取消" : "坐完了两段 · 点击安排下一段站立办公");
+            if (showStanding == visible)
+                return;
+            showStanding = visible;
+            standing.Visible = visible;
+            Arrange();
         }
 
         public void UpdateActions(string previewText, bool completed, int ordinaryRemaining, int emergencyRemaining,
@@ -199,25 +220,28 @@ namespace BreakReminder
                 catch (EntryPointNotFoundException) { }
             }
             float ideal = dpi > 0 ? dpi / 96f : 1;
-            float nextScale = Math.Min(ideal, Math.Min(ClientSize.Width / 580f, ClientSize.Height / 654f));
+            int standingHeight = showStanding ? 39 : 0;
+            float nextScale = Math.Min(ideal, Math.Min(ClientSize.Width / 580f, ClientSize.Height / (654f + standingHeight)));
             if (fonts == null || Math.Abs(nextScale - scale) > .01f)
                 AssignFonts(nextScale);
 
             int center = ClientSize.Width / 2;
-            int top = (ClientSize.Height - ScaleValue(615)) / 2;
+            int top = (ClientSize.Height - ScaleValue(615 + standingHeight)) / 2;
             Center(title, center, top, 450, 55);
             Center(clock, center, top + ScaleValue(52), 450, 122);
             Center(track, center, top + ScaleValue(188), 252, 4);
             Center(instructions, center, top + ScaleValue(205), 470, 124);
-            Center(preview, center, top + ScaleValue(335), 508, 72);
+            Center(standing, center, top + ScaleValue(329), 508, 34);
+            int afterStanding = top + ScaleValue(standingHeight);
+            Center(preview, center, afterStanding + ScaleValue(335), 508, 72);
             int buttonCount = 1 + (showLater ? 1 : 0) + (hasRecord ? 1 : 0);
             int first = center - ScaleValue(86 * (buttonCount - 1));
-            Center(challenge, first, top + ScaleValue(432), 158, 48);
-            Center(later, first + ScaleValue(172), top + ScaleValue(432), 158, 48);
-            Center(record, first + ScaleValue(showLater ? 344 : 172), top + ScaleValue(432), 158, 48);
-            Center(deferrals, center, top + ScaleValue(493), 508, 27);
-            Center(quizSummary, center, top + ScaleValue(526), 508, 26);
-            Center(emergency, center, top + ScaleValue(564), 480, 32);
+            Center(challenge, first, afterStanding + ScaleValue(432), 158, 48);
+            Center(later, first + ScaleValue(172), afterStanding + ScaleValue(432), 158, 48);
+            Center(record, first + ScaleValue(showLater ? 344 : 172), afterStanding + ScaleValue(432), 158, 48);
+            Center(deferrals, center, afterStanding + ScaleValue(493), 508, 27);
+            Center(quizSummary, center, afterStanding + ScaleValue(526), 508, 26);
+            Center(emergency, center, afterStanding + ScaleValue(564), 480, 32);
             UpdateProgress();
         }
 
@@ -239,7 +263,7 @@ namespace BreakReminder
             instructions.Font = fonts[2];
             challenge.Font = later.Font = record.Font = fonts[3];
             deferrals.Font = quizSummary.Font = emergency.Font = fonts[4];
-            preview.Font = fonts[5];
+            preview.Font = standing.Font = fonts[5];
             DisposeFonts(previous);
         }
 

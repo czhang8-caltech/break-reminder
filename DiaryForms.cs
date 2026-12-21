@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -79,7 +80,8 @@ namespace BreakReminder
         {
         }
 
-        public ActivityEditor(ActivityEntry draft, int defaultCupMilliliters, ActivityEditorMode mode)
+        public ActivityEditor(ActivityEntry draft, int defaultCupMilliliters, ActivityEditorMode mode,
+            IEnumerable<string> categories = null)
         {
             this.draft = draft.Copy();
             this.defaultCupMilliliters = defaultCupMilliliters;
@@ -125,9 +127,10 @@ namespace BreakReminder
                 category = new ComboBox
                 {
                     Name = "ActivityCategory", DropDownStyle = ComboBoxStyle.DropDown,
-                    AccessibleName = "活动分类"
+                    AccessibleName = "活动分类", AutoCompleteMode = AutoCompleteMode.Suggest,
+                    AutoCompleteSource = AutoCompleteSource.ListItems
                 };
-                category.Items.AddRange(new object[] { "科研学习", "写作", "会议", "游戏", "其他" });
+                category.Items.AddRange((categories ?? CategoryCatalog.DefaultChoices).ToArray());
                 category.Text = draft.Category ?? "";
                 AddField(layout, "分类 (&C)", category, row++);
 
@@ -205,13 +208,13 @@ namespace BreakReminder
                 {
                     Name = "WaterAmount", AccessibleName = "饮水量", Minimum = 0, Maximum = int.MaxValue,
                     DecimalPlaces = 2, Increment = 0.25m, Dock = DockStyle.Top,
-                    Margin = new Padding(0, 0, 5, 0),
+                    Margin = Padding.Empty,
                     Value = Math.Min(int.MaxValue, Math.Max(0m, draft.WaterAmount))
                 };
                 waterUnit = new ComboBox
                 {
                     Name = "WaterUnit", AccessibleName = "饮水单位", DropDownStyle = ComboBoxStyle.DropDownList,
-                    Dock = DockStyle.Top, Margin = Padding.Empty
+                    Dock = DockStyle.Top, Margin = new Padding(5, 0, 0, 0)
                 };
                 waterUnit.Items.AddRange(new object[] { "杯", "mL" });
                 waterUnit.SelectedIndex = draft.WaterUnit == WaterUnit.Milliliters ? 1 : 0;

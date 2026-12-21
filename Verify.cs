@@ -84,6 +84,8 @@ namespace BreakReminder
                 CheckEmergencyLimit();
                 CheckQuizStreak();
                 CheckActivityLog();
+                CheckCategoryCatalog();
+                CheckStandingTracker();
                 CheckActivityEditors();
                 CheckActivityReview();
                 CheckOverlays();
@@ -213,7 +215,8 @@ namespace BreakReminder
             var preferences = new Preferences
             {
                 WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12,
-                EmergencyDailyLimit = 2, Challenge = ChallengeMode.Poetry, TrackActivity = true, CupMilliliters = 275
+                EmergencyDailyLimit = 2, Challenge = ChallengeMode.Poetry, TrackActivity = true, CupMilliliters = 275,
+                WaterGoalCups = 8, StandingGoal = 2
             };
             using (var host = new Form { StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen.WorkingArea })
             using (var settings = new SettingsForm(preferences, false))
@@ -239,11 +242,17 @@ namespace BreakReminder
                 var challenge = extras.Controls.OfType<ComboBox>().Single();
                 var numbers = extras.Controls.OfType<NumericUpDown>().ToArray();
                 var trackActivity = extras.Controls.OfType<CheckBox>().Single();
+                var goals = tabs.TabPages[2].Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<NumericUpDown>().ToArray();
                 Assert(challenge.SelectedIndex == 4 && numbers.Length == 2 && numbers[0].Value == 2 &&
                     numbers[1].Value == 275 && trackActivity.Checked, "Challenge or diary settings did not initialize.");
+                Assert(goals.Length == 2 && goals[0].Value == 8 && goals[1].Value == 2 &&
+                    goals.All(control => control.Minimum == 0), "Optional daily goals failed to initialize.");
                 int timingGap = CheckSettingsRowSpacing(layout, tabs.TabPages[0], dpi);
                 tabs.SelectedIndex = 1;
                 int extrasGap = CheckSettingsRowSpacing(extras, tabs.TabPages[1], dpi);
+                tabs.SelectedIndex = 2;
+                CheckSettingsRowSpacing((TableLayoutPanel)goals[0].Parent, tabs.TabPages[2], dpi);
+                tabs.SelectedIndex = 1;
                 settings.Size = settings.MinimumSize;
                 settings.PerformLayout();
                 Assert(tabs.TabPages[1].VerticalScroll.Visible, "A short settings window cannot scroll.");
@@ -260,10 +269,13 @@ namespace BreakReminder
                 challenge.SelectedIndex = 1;
                 numbers[0].Value = 5;
                 numbers[1].Value = 0;
+                goals[0].Value = 0;
+                goals[1].Value = 3;
                 Preferences changed = settings.GetPreferences();
                 Assert(changed.WorkMinutes == 45 && changed.RestMinutes == 8 && changed.IdleMinutes == 0 &&
                     settings.StartsAtLogin && changed.EmergencyDailyLimit == 5 &&
-                    changed.Challenge == ChallengeMode.Digits && !changed.TrackActivity && changed.CupMilliliters == 0,
+                    changed.Challenge == ChallengeMode.Digits && !changed.TrackActivity && changed.CupMilliliters == 0 &&
+                    changed.WaterGoalCups == 0 && changed.StandingGoal == 3,
                     "Settings values did not round-trip in memory.");
                 Assert(settings.AcceptButton.DialogResult == DialogResult.OK &&
                     settings.CancelButton.DialogResult == DialogResult.Cancel,
@@ -305,19 +317,21 @@ namespace BreakReminder
                 Preferences missing = Preferences.Load(path);
                 Assert(missing.WorkMinutes == 50 && missing.RestMinutes == 3 && missing.IdleMinutes == 5 &&
                     missing.EmergencyDailyLimit == 3 && missing.TrackActivity &&
-                    missing.Challenge == ChallengeMode.Mixed && missing.CupMilliliters == 0,
+                    missing.Challenge == ChallengeMode.Mixed && missing.CupMilliliters == 0 &&
+                    missing.WaterGoalCups == 0 && missing.StandingGoal == 2,
                     "Missing settings did not load the defaults.");
                 var settings = new Preferences
                 {
                     WorkMinutes = 35, RestMinutes = 4, IdleMinutes = 12,
                     EmergencyDailyLimit = 1, Challenge = ChallengeMode.Vocabulary,
-                    TrackActivity = false, CupMilliliters = 280
+                    TrackActivity = false, CupMilliliters = 280, WaterGoalCups = 8, StandingGoal = 3
                 };
                 settings.Save(path);
                 Preferences saved = Preferences.Load(path);
                 Assert(saved.WorkMinutes == 35 && saved.RestMinutes == 4 && saved.IdleMinutes == 12 &&
                     saved.EmergencyDailyLimit == 1 && !saved.TrackActivity &&
-                    saved.Challenge == ChallengeMode.Vocabulary && saved.CupMilliliters == 280,
+                    saved.Challenge == ChallengeMode.Vocabulary && saved.CupMilliliters == 280 &&
+                    saved.WaterGoalCups == 8 && saved.StandingGoal == 3,
                     "The initial settings save did not round-trip.");
                 settings.WorkMinutes = 70;
                 settings.RestMinutes = 6;
@@ -328,10 +342,10 @@ namespace BreakReminder
                 Assert(saved.WorkMinutes == 70 && saved.RestMinutes == 6 && saved.IdleMinutes == 0 &&
                     saved.CupMilliliters == 320,
                     "The replacement settings save did not round-trip.");
-                File.WriteAllText(path, "<breakReminder workMinutes=\"0\" restMinutes=\"7\" pauseForDevices=\"false\" />");
+                File.WriteAllText(path, "<breakReminder workMinutes=\"0\" restMinutes=\"7\" pauseForDevices=\"false\" cupMilliliters=\"300\" />");
                 saved = Preferences.Load(path);
                 Assert(saved.WorkMinutes == 50 && saved.RestMinutes == 7 && saved.IdleMinutes == 5 &&
-                    saved.CupMilliliters == 0,
+                    saved.CupMilliliters == 300 && saved.WaterGoalCups == 0 && saved.StandingGoal == 2,
                     "Invalid settings did not fall back individually.");
             }
             finally
@@ -466,6 +480,92 @@ namespace BreakReminder
             Console.WriteLine("Diary: old format, exercise details, same-block updates and period totals passed.");
         }
 
+        private static void CheckCategoryCatalog()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".xml");
+            try
+            {
+                var catalog = new CategoryCatalog(path);
+                catalog.Import(new[] { "旧项目", "", "写作", "旧项目" });
+                catalog.Remember(" Research ");
+                catalog.Remember("research");
+                catalog = new CategoryCatalog(path);
+                Assert(catalog.Choices.Count(name => name.Equals("research", StringComparison.OrdinalIgnoreCase)) == 1 &&
+                    catalog.Choices.Contains("旧项目"), "Saved manual and legacy categories did not return in the dropdown.");
+                catalog.Rename("旧项目", "项目回顾");
+                catalog.SetArchived("项目回顾", true);
+                catalog = new CategoryCatalog(path);
+                catalog.Import(new[] { "旧项目" });
+                Assert(catalog.Resolve("旧项目") == "项目回顾" && !catalog.Choices.Contains("项目回顾"),
+                    "An archive was reintroduced or its old activity category lost the renamed display label.");
+                catalog.SetArchived("项目回顾", false);
+                Assert(new CategoryCatalog(path).Choices.Contains("项目回顾"), "Restoring a category did not persist.");
+                File.WriteAllText(path, "<corrupt");
+                using (var manager = new CategoryManagerForm(new CategoryCatalog(path)))
+                    Assert(!manager.Visible && File.ReadAllText(path) == "<corrupt",
+                        "Opening the manager on an invalid catalog modified the source or showed a window.");
+                Console.WriteLine("Categories: legacy import, case-insensitive deduplication, rename, archive, restore, and damaged catalog passed.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+
+        private static void CheckStandingTracker()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".xml");
+            DateTime date = new DateTime(2026, 3, 13, 11, 0, 0);
+            try
+            {
+                var state = new StandingTracker(path);
+                for (int i = 1; i <= 4; i++)
+                {
+                    state.CompleteWork(date);
+                    state = new StandingTracker(path);
+                    state.CompleteWork(date);
+                    Assert(state.ShouldSuggest(date, 2) == (i % 2 == 0), "Stand suggestion did not follow every two completed seated blocks.");
+                    if (i < 4)
+                        state.StartNextWork(date);
+                }
+                state.SetNextStanding(true);
+                state = new StandingTracker(path);
+                state.StartNextWork(date);
+                state.StartNextWork(date);
+                Assert(state.CurrentStanding && !state.NextStanding && state.CompletedStanding(date) == 0,
+                    "Planning a standing block counted it early or lost its posture after restart.");
+                state.CompleteWork(date);
+                state.CompleteWork(date);
+                state.StartNextWork(date);
+                Assert(state.CompletedStanding(date) == 1 && !state.CurrentStanding,
+                    "A completed standing block was duplicated or inherited by the next block.");
+                state.SetCurrentStanding(true);
+                state.BeginManualRest();
+                state.StartNextWork(date);
+                Assert(state.CompletedStanding(date) == 1, "A manual rest credited a non-completed standing block.");
+                state.SetCurrentStanding(true);
+                state.CompleteWork(date);
+                state.StartNextWork(date);
+                for (int i = 0; i < 2; i++)
+                {
+                    state.CompleteWork(date);
+                    if (i == 0)
+                        state.StartNextWork(date);
+                }
+                Assert(state.CompletedStanding(date) == 2 && !state.ShouldSuggest(date, 2) &&
+                    state.ShouldSuggest(date, 3) && !state.ShouldSuggest(date, 0), "The daily standing target did not gate suggestions.");
+                Assert(state.CompletedStanding(date.AddDays(1)) == 0 && !state.ShouldSuggest(date.AddDays(1), 2),
+                    "The prior day's progress carried over at midnight.");
+                Console.WriteLine("Standing: two-block cadence, manual rest, restart, planned posture, daily target, and midnight passed.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+
         private static void CheckActivityEditors()
         {
             Screen screen = Screen.PrimaryScreen;
@@ -483,12 +583,14 @@ namespace BreakReminder
                 };
 
                 ActivityEntry worked;
-                using (var edit = new ActivityEditor(entry, 300, ActivityEditorMode.WorkOnly))
+                using (var edit = new ActivityEditor(entry, 300, ActivityEditorMode.WorkOnly, new[] { "科研学习", "Verify Saved Category" }))
                 {
                     LayOutHiddenWindow(edit, hiddenParent, dpi);
                     Assert(edit.Controls.Find("MovementMinutes", true).Length == 0 &&
                         edit.Controls.Find("WaterStatus", true).Length == 0, "Work entry exposed rest fields.");
-                    EditorControl<ComboBox>(edit, "ActivityCategory").Text = "科研学习";
+                    var category = EditorControl<ComboBox>(edit, "ActivityCategory");
+                    Assert(category.Items.Contains("Verify Saved Category"), "The editor ignored manually saved categories.");
+                    category.Text = "科研学习";
                     EditorControl<TextBox>(edit, "ActivityNote").Text = "刚才完成的工作";
                     edit.AcceptButton.PerformClick();
                     worked = edit.Result;
@@ -521,6 +623,8 @@ namespace BreakReminder
                         "The activity minutes and note are overlapped or out of order.");
                     Assert(Math.Abs(waterAmount.PointToScreen(Point.Empty).Y - waterUnit.PointToScreen(Point.Empty).Y) < dpi / 12,
                         "The water amount and unit are on different lines.");
+                    int waterGap = waterUnit.PointToScreen(Point.Empty).X - waterAmount.PointToScreen(Point.Empty).X - waterAmount.Width;
+                    Assert(waterGap >= 0 && waterGap <= dpi / 6, "DPI scaling created excess separation between the water amount and its unit.");
                     edit.Size = edit.MinimumSize;
                     edit.PerformLayout();
                     CheckEditorInput(minutes, scroll, dpi);
@@ -645,10 +749,18 @@ namespace BreakReminder
             {
                 new ActivityEntry { Id = Guid.NewGuid(), EndedAt = today.AddHours(10), ActiveSeconds = 3600, Category = "写作", Note = "Verify Review Today" },
                 new ActivityEntry { EndedAt = first.AddHours(12), ActiveSeconds = 900, Category = "科研学习", Note = "Verify Review First" },
-                new ActivityEntry { EndedAt = today.AddMonths(-1), ActiveSeconds = 600, Movement = Movement.Walk, Note = "Verify Review Earlier" }
+                new ActivityEntry { EndedAt = today.AddMonths(-1), ActiveSeconds = 600, Movement = Movement.Walk, Note = "Verify Review Earlier" },
+                new ActivityEntry { EndedAt = today.AddHours(11), WaterRecorded = true, WaterAmount = 2m, CupSizeMilliliters = 250 },
+                new ActivityEntry { EndedAt = today.AddHours(12), WaterRecorded = true, WaterAmount = 0.5m },
+                new ActivityEntry { EndedAt = today.AddHours(13), WaterRecorded = true, WaterAmount = 450, WaterUnit = WaterUnit.Milliliters },
+                new ActivityEntry { EndedAt = today.AddHours(14), WaterRecorded = true, WaterAmount = 0 }
             };
+            WaterTotals daily = WaterTotals.IndexDays(entries)[today];
+            Assert(daily.Entries == 4 && daily.Cups(300) == 4m && daily.KnownMilliliters == 950m &&
+                daily.Cups(0) == 2.5m && daily.UnconvertedMilliliters(0) == 450m,
+                "Calendar water totals did not preserve original servings and calibrated volumes.");
             using (var host = new Form { StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen.WorkingArea })
-            using (var review = new ReviewForm(entries, entries[0].Id))
+            using (var review = new ReviewForm(entries, entries[0].Id, 300, 8))
             {
                 IntPtr parent = host.Handle;
                 uint dpi = GetDpiForWindow(parent);
@@ -664,6 +776,7 @@ namespace BreakReminder
                 Assert(history.Text.Contains("Verify Review Today") && history.Text.Contains("进行中") &&
                     !history.Text.Contains("Verify Review Earlier"),
                     "The initial review did not open on today's work and rest history.");
+                Assert(calendar.AccessibleDescription.Contains("饮水 4 杯"), "Today's cup total was absent from the calendar.");
                 monthChoice.Checked = true;
                 Assert(history.Text.Contains("Verify Review First"), "Month view discarded earlier entries in the same month.");
                 var onKeyDown = typeof(ReviewDateChart).GetMethod("OnKeyDown",
@@ -787,7 +900,7 @@ namespace BreakReminder
                 int snoozes = 0;
                 int emergencies = 0;
                 using (var overlay = new OverlayForm(screen.Bounds, screen.Primary,
-                    delegate { snoozes++; }, delegate { }, delegate { emergencies++; }, delegate { }))
+                    delegate { snoozes++; }, delegate { }, delegate { emergencies++; }, delegate { }, delegate { }))
                 {
                     Assert(!overlay.Visible, label + " began visible.");
                     IntPtr window = overlay.Handle;
@@ -830,6 +943,13 @@ namespace BreakReminder
                     Assert(!later.Enabled, label + " exposed normal postponement before an answer.");
                     overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", true, 3, 3);
                     Assert(later.Enabled, label + " did not unlock normal postponement after an answer.");
+                    overlay.UpdateStanding(true, false);
+                    var standing = overlay.Controls.Find("PlanStanding", false).OfType<LinkLabel>().Single();
+                    var prompt = overlay.Controls.OfType<Label>().Single(control => control.AccessibleName == "休息挑战");
+                    Assert(standing.Text.Contains("安排下一段") && standing.Bottom <= prompt.Top,
+                        label + " standing suggestion clipped the rest challenge.");
+                    overlay.UpdateStanding(false, true);
+                    Assert(standing.Text.Contains("点击取消"), label + " planned standing block could not be cancelled.");
                     foreach (Control child in overlay.Controls)
                         Assert(overlay.ClientRectangle.Contains(child.Bounds),
                             label + " three-button state clipped: " + child.Text);

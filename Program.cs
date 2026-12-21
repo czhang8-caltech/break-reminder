@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
 
 namespace BreakReminder
 {
@@ -60,12 +60,15 @@ namespace BreakReminder
         private readonly ToolStripMenuItem restNowItem;
         private readonly ToolStripMenuItem recordRestItem;
         private readonly ToolStripMenuItem editLastItem;
+        private readonly ToolStripMenuItem standingItem;
         private readonly DeferralPolicy deferrals = new DeferralPolicy();
         private readonly EmergencyExitLimit emergencyExits = new EmergencyExitLimit();
         private readonly QuizStreak quiz = new QuizStreak();
         private readonly MeetingProtection meeting = new MeetingProtection();
         private readonly ActivityLog activity = new ActivityLog();
         private readonly CountdownStore countdown = new CountdownStore();
+        private readonly CategoryCatalog categories = new CategoryCatalog();
+        private readonly StandingTracker standing = new StandingTracker();
         private readonly Dictionary<Guid, ActivityEntry> unsavedActivity = new Dictionary<Guid, ActivityEntry>();
         private Preferences preferences;
         private ActivityEntry currentBlock;
@@ -92,6 +95,8 @@ namespace BreakReminder
         private bool overlayDisplayFailed;
         private bool countdownDirty;
         private bool countdownSaveFailed;
+        private bool categoryHistoryImported;
+        private bool categoryPersistenceProblem;
         private double nextCountdownCheckpoint;
         private bool exiting;
         private string displayLayout;
@@ -100,17 +105,20 @@ namespace BreakReminder
         {
             preferences = Preferences.Load();
             schedule = new BreakSchedule(preferences.WorkMinutes, preferences.RestMinutes);
-            RestoreCountdown();
+            if (!RestoreCountdown() || preferences.StandingGoal == 0)
+                standing.ResetCurrentWork();
 
             statusItem = new ToolStripMenuItem { Enabled = false };
             resumeItem = new ToolStripMenuItem("恢复计时", null, delegate { ResumeManually(); });
             recordRestItem = new ToolStripMenuItem("记录刚才休息的运动和饮水…", null, delegate { EditCompletedRest(); });
             editLastItem = new ToolStripMenuItem("补记最近一轮…", null, delegate { EditLastBlock(); });
             restNowItem = new ToolStripMenuItem("立即休息", null, delegate { StartRestManually(); });
+            standingItem = new ToolStripMenuItem("这段站立办公", null, delegate { ToggleStandingMode(false); });
             menu = new ContextMenuStrip();
             menu.Items.Add(statusItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(restNowItem);
+            menu.Items.Add(standingItem);
             menu.Items.Add("暂停一小时", null, delegate { PauseManually(); });
             menu.Items.Add("暂停至手动恢复", null, delegate { PauseManually(true); });
             menu.Items.Add(resumeItem);
@@ -118,6 +126,7 @@ namespace BreakReminder
             menu.Items.Add("活动回顾（日／周／月）…", null, delegate { OpenReview(); });
             menu.Items.Add(recordRestItem);
             menu.Items.Add(editLastItem);
+            menu.Items.Add("管理活动分类…", null, delegate { OpenCategoryManager(); });
             menu.Items.Add("设置…", null, delegate { OpenSettings(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { ExitWithActivity(); });
@@ -236,6 +245,14 @@ namespace BreakReminder
                 menuText += Environment.NewLine + "答题连胜待保存";
             if (countdownSaveFailed)
                 menuText += Environment.NewLine + "剩余计时待保存";
+            if (categoryPersistenceProblem)
+                menuText += Environment.NewLine + "分类列表暂无法保存或读取";
+            if (standing.PersistenceProblem)
+                menuText += Environment.NewLine + "站立办公记录待保存";
+            bool standEnabled = preferences.StandingGoal > 0;
+            if (standEnabled)
+                menuText += Environment.NewLine + string.Format("今日站立办公 {0}/{1} 段",
+                    standing.CompletedStanding(DateTime.Today), preferences.StandingGoal);
             if (overlayDisplayFailed)
                 menuText += Environment.NewLine + "全屏提醒显示失败，将稍后重试";
             bool restRecordReady = preferences.TrackActivity && pendingRestRecord != null && schedule.Phase == Phase.Work;
@@ -248,6 +265,11 @@ namespace BreakReminder
                 tray.Text = text;
             resumeItem.Enabled = manualPause;
             restNowItem.Enabled = !devicePause && !sessionPause && !manualPause && schedule.Phase != Phase.Rest;
+            bool inWork = schedule.Phase == Phase.Work;
+            standingItem.Available = standEnabled;
+            standingItem.Enabled = !devicePause && !sessionPause && !manualPause && !settingsOpen && !restDialogOpen;
+            standingItem.Text = inWork ? "这段站立办公" : "下一段站立办公";
+            standingItem.Checked = inWork ? standing.CurrentStanding : standing.NextStanding;
             recordRestItem.Available = restRecordReady;
             recordRestItem.Enabled = !devicePause && !sessionPause && !manualPause && !settingsOpen && !restDialogOpen;
             editLastItem.Enabled = preferences.TrackActivity;
@@ -310,11 +332,14 @@ namespace BreakReminder
             countdownDirty = true;
             if (before != Phase.Rest && schedule.Phase == Phase.Rest)
             {
+                if (before == Phase.Work && preferences.StandingGoal > 0)
+                    standing.CompleteWork(DateTime.Now);
                 meeting.BeginRestCheck(Stopwatch.GetTimestamp());
                 SaveCurrentBlock();
             }
             else if (before == Phase.Rest && schedule.Phase == Phase.Work)
             {
+                standing.StartNextWork(DateTime.Now);
                 deferrals.CompleteRest();
                 ResetChallenge();
                 if (restDialog != null && !restDialog.IsDisposed)
@@ -331,14 +356,14 @@ namespace BreakReminder
             }
         }
 
-        private void RestoreCountdown()
+        private bool RestoreCountdown()
         {
             var checkpoint = countdown.Load();
             if (checkpoint == null)
-                return;
+                return false;
             manualPauseUntil = checkpoint.ManualPauseUntil;
             if (checkpoint.Phase == Phase.Work && checkpoint.WorkMinutes != preferences.WorkMinutes)
-                return;
+                return false;
 
             var block = checkpoint.Block;
             if (preferences.TrackActivity && block != null)
@@ -352,7 +377,7 @@ namespace BreakReminder
                 }
                 // A newer completed rest makes an older in-progress checkpoint obsolete.
                 if (saved != null && saved.RestCompleted)
-                    return;
+                    return false;
                 var merged = CountdownStore.MergeBlock(block, saved);
                 if (merged.EndedAt.Date == DateTime.Today)
                 {
@@ -366,6 +391,7 @@ namespace BreakReminder
             }
             schedule.Resume(checkpoint.Phase, checkpoint.SecondsLeft);
             RequestCountdownCheckpoint();
+            return true;
         }
 
         private void RequestCountdownCheckpoint()
@@ -412,7 +438,7 @@ namespace BreakReminder
                         Rectangle bounds = screen.Bounds;
                         var overlay = new OverlayForm(bounds, bounds == activeBounds, Snooze, StartChallenge,
                             delegate { TryEmergencyClose(); },
-                            preferences.TrackActivity ? (Action)EditCurrentBlock : null);
+                            preferences.TrackActivity ? (Action)EditCurrentBlock : null, delegate { ToggleStandingMode(true); });
                         overlays.Add(overlay);
                         overlay.UpdateTime(schedule.SecondsLeft, schedule.RestSeconds);
                         UpdateOverlayActions(overlay);
@@ -454,6 +480,9 @@ namespace BreakReminder
         {
             overlay.UpdateActions(restChallenge.Preview, challengeCompleted, deferrals.Remaining,
                 emergencyExits.Remaining(preferences.EmergencyDailyLimit), answering, GetQuizSummary());
+            bool enabled = preferences.StandingGoal > 0;
+            overlay.UpdateStanding(enabled && standing.ShouldSuggest(DateTime.Today, preferences.StandingGoal),
+                enabled && standing.NextStanding);
         }
 
         private string GetQuizSummary()
@@ -477,10 +506,25 @@ namespace BreakReminder
             if (IsSystemOrDevicePaused())
                 return;
             schedule.StartRest();
+            if (preferences.StandingGoal > 0)
+                standing.BeginManualRest();
             meeting.BeginRestCheck(Stopwatch.GetTimestamp());
             if (currentBlock != null)
                 SaveCurrentBlock();
             ResetElapsed();
+            Refresh(false);
+        }
+
+        private void ToggleStandingMode(bool fromOverlay)
+        {
+            if (preferences.StandingGoal == 0 || settingsOpen || restDialogOpen || IsSystemOrDevicePaused())
+                return;
+            if (fromOverlay && (schedule.Phase != Phase.Rest || displayLayout == null || !CanPresentRest()))
+                return;
+            if (schedule.Phase == Phase.Work)
+                standing.SetCurrentStanding(!standing.CurrentStanding);
+            else
+                standing.SetNextStanding(!standing.NextStanding);
             Refresh(false);
         }
 
@@ -714,6 +758,35 @@ namespace BreakReminder
             return ReadActivity().FirstOrDefault(item => item.Id == id);
         }
 
+        private void ImportCategoryHistory()
+        {
+            if (categoryHistoryImported)
+                return;
+            categories.Import(activity.ReadAll().Select(entry => entry.Category)
+                .Concat(unsavedActivity.Values.Select(entry => entry.Category)));
+            categoryHistoryImported = true;
+        }
+
+        private void OpenCategoryManager()
+        {
+            RunTrayDialog(delegate
+            {
+                try
+                {
+                    ImportCategoryHistory();
+                }
+                catch (Exception ex)
+                {
+                    if (!IsActivityFileError(ex))
+                        throw;
+                    categoryPersistenceProblem = true;
+                }
+
+                using (var editor = new CategoryManagerForm(categories))
+                    editor.ShowDialog();
+            });
+        }
+
         private bool ShowActivityEditor(ActivityEntry entry, Form owner, ActivityEditorMode mode)
         {
             bool editWork = mode != ActivityEditorMode.RestOnly;
@@ -734,7 +807,24 @@ namespace BreakReminder
                 initial.MovementMinutes = interruptedRestDraft.MovementMinutes;
                 initial.MovementNote = interruptedRestDraft.MovementNote;
             }
-            using (var editor = new ActivityEditor(initial, preferences.CupMilliliters, mode))
+            string[] choices = null;
+            if (editWork)
+            {
+                try
+                {
+                    ImportCategoryHistory();
+                    choices = categories.Choices;
+                    initial.Category = categories.Resolve(initial.Category);
+                    categoryPersistenceProblem = false;
+                }
+                catch (Exception ex)
+                {
+                    if (!IsActivityFileError(ex))
+                        throw;
+                    categoryPersistenceProblem = true;
+                }
+            }
+            using (var editor = new ActivityEditor(initial, preferences.CupMilliliters, mode, choices))
             {
                 if (restDialogOpen)
                 {
@@ -748,6 +838,22 @@ namespace BreakReminder
                 if (editor.ShowDialog(owner) != DialogResult.OK || editor.Result == null)
                     return false;
                 var edited = editor.Result;
+                if (editWork)
+                {
+                    try
+                    {
+                        categories.Remember(edited.Category);
+                        edited.Category = categories.Resolve(edited.Category);
+                        categoryPersistenceProblem = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!IsActivityFileError(ex))
+                            throw;
+                        categoryHistoryImported = false;
+                        categoryPersistenceProblem = true;
+                    }
+                }
                 if (currentBlock != null && currentBlock.Id == edited.Id)
                     currentBlock = edited;
                 SaveActivity(edited);
@@ -776,7 +882,25 @@ namespace BreakReminder
                     inProgressId = snapshot.Id;
                     entries = entries.Where(entry => entry.Id != snapshot.Id).Concat(new[] { snapshot }).ToArray();
                 }
-                using (var report = new ReviewForm(entries, inProgressId))
+                try
+                {
+                    entries = entries.Select(entry =>
+                    {
+                        string label = categories.Resolve(entry.Category);
+                        if (label == entry.Category)
+                            return entry;
+                        ActivityEntry display = entry.Copy();
+                        display.Category = label;
+                        return display;
+                    }).ToArray();
+                }
+                catch (Exception ex)
+                {
+                    if (!IsActivityFileError(ex))
+                        throw;
+                    categoryPersistenceProblem = true;
+                }
+                using (var report = new ReviewForm(entries, inProgressId, preferences.CupMilliliters, preferences.WaterGoalCups))
                     report.ShowDialog();
             });
         }
@@ -819,6 +943,8 @@ namespace BreakReminder
                         pendingRestRecord = null;
                     }
                     preferences = next;
+                    if (next.StandingGoal == 0)
+                        standing.ResetCurrentWork();
                     schedule.Configure(next.WorkMinutes, next.RestMinutes);
                     RequestCountdownCheckpoint();
                     if (startup != form.StartsAtLogin || form.StartsAtLogin)
