@@ -10,7 +10,7 @@ namespace BreakReminder
 {
     internal enum ChallengeMode { Mixed, Digits, Quiz, Vocabulary, Poetry }
 
-    internal static class DeferralChallenge
+    internal static partial class DeferralChallenge
     {
         private static readonly Random Random = new Random();
         private static readonly ChallengeMode[] MixedModes =
@@ -18,24 +18,24 @@ namespace BreakReminder
             ChallengeMode.Digits, ChallengeMode.Quiz, ChallengeMode.Vocabulary, ChallengeMode.Poetry
         };
 
-        private static readonly Question[] QuizQuestions =
+        private static readonly Question[] QuizQuestions = new[]
         {
-            new Question("章鱼有几颗心脏？", "三颗", "一颗", "两颗"),
-            new Question("太阳系最大的行星是哪一颗？", "木星", "土星", "海王星"),
-            new Question("哪种哺乳动物能主动飞行？", "蝙蝠", "飞鼠", "蜜袋鼯"),
-            new Question("彩虹的外缘通常是什么颜色？（主虹）", "红色", "紫色", "黄色"),
-            new Question("毛泽东在哪首词里描绘了橘子洲一带的湘江秋景？",
+            new Question("octopus-heart-count", "章鱼有几颗心脏？", "三颗", "一颗", "两颗"),
+            new Question("solar-system-largest-planet", "太阳系最大的行星是哪一颗？", "木星", "土星", "海王星"),
+            new Question("powered-flight-mammal", "哪种哺乳动物能主动飞行？", "蝙蝠", "飞鼠", "蜜袋鼯"),
+            new Question("primary-rainbow-outer-color", "彩虹的外缘通常是什么颜色？（主虹）", "红色", "紫色", "黄色"),
+            new Question("mao-poem-orange-island", "毛泽东在哪首词里描绘了橘子洲一带的湘江秋景？",
                 "《沁园春·长沙》", "《西江月·井冈山》", "《浪淘沙·北戴河》"),
-            new Question("毛泽东写娄山关战役时，用的是哪个词牌？", "忆秦娥", "清平乐", "念奴娇"),
-            new Question("毛泽东写《卜算子·咏梅》时，借同题词回应了哪位宋代词人？", "陆游", "苏轼", "辛弃疾")
-        };
+            new Question("mao-loushanguan-tune", "毛泽东写娄山关战役时，用的是哪个词牌？", "忆秦娥", "清平乐", "念奴娇"),
+            new Question("mao-plum-blossom-song-poet", "毛泽东写《卜算子·咏梅》时，借同题词回应了哪位宋代词人？", "陆游", "苏轼", "辛弃疾")
+        }.Concat(CreateExtraQuizQuestions()).ToArray();
 
         private static readonly Question[] VocabularyQuestions =
         {
-            new Question("哪个词最接近 vivid 的意思？", "生动的", "安静的", "迟钝的"),
-            new Question("哪个词最接近 concise 的意思？", "简明的", "犹豫的", "热闹的"),
-            new Question("哪个词最接近 resilient 的意思？", "能从挫折中恢复的", "容易分心的", "很有耐心的"),
-            new Question("哪个词最接近 subtle 的意思？", "微妙的", "猛烈的", "多余的")
+            new Question("vocab-vivid", "哪个词最接近 vivid 的意思？", "生动的", "安静的", "迟钝的"),
+            new Question("vocab-concise", "哪个词最接近 concise 的意思？", "简明的", "犹豫的", "热闹的"),
+            new Question("vocab-resilient", "哪个词最接近 resilient 的意思？", "能从挫折中恢复的", "容易分心的", "很有耐心的"),
+            new Question("vocab-subtle", "哪个词最接近 subtle 的意思？", "微妙的", "猛烈的", "多余的")
         };
 
         private static readonly Poem[] Poems =
@@ -72,30 +72,79 @@ namespace BreakReminder
                 "每个时代都会出现才华出众的人，有各自引领文坛的作品。")
         };
 
-        public static Round Pick(ChallengeMode mode)
+        public static Round Pick(ChallengeMode mode, QuestionHistory history = null, DateTime? nowUtc = null)
         {
-            if (mode == ChallengeMode.Mixed) mode = MixedModes[Random.Next(MixedModes.Length)];
+            if (mode != ChallengeMode.Mixed && !MixedModes.Contains(mode))
+                throw new ArgumentOutOfRangeException("mode");
+
+            DateTime now = nowUtc ?? DateTime.UtcNow;
+            if (mode == ChallengeMode.Digits)
+                return PickDigits(history, now);
+
+            Question[] quizzes = QuizQuestions.Where(question => IsFresh(question.Key, history, now)).ToArray();
+            Question[] words = VocabularyQuestions.Where(question => IsFresh(question.Key, history, now)).ToArray();
+            Poem[] poems = Poems.Where(poem => IsFresh(poem.Key, history, now)).ToArray();
+            var available = MixedModes.Where(kind =>
+                (kind == ChallengeMode.Digits && mode == ChallengeMode.Mixed) ||
+                (kind == ChallengeMode.Quiz && quizzes.Length > 0) ||
+                (kind == ChallengeMode.Vocabulary && words.Length > 0) ||
+                (kind == ChallengeMode.Poetry && poems.Length > 0)).ToArray();
+            if (available.Length == 0)
+                return PickDigits(history, now);
+            if (!available.Contains(mode))
+                mode = available[Random.Next(available.Length)];
+
             switch (mode)
             {
                 case ChallengeMode.Digits:
-                    var digits = Random.Next(1000000).ToString("D6", CultureInfo.InvariantCulture);
-                    return new Round(mode, string.Join("  ", digits.Select(digit => digit.ToString())), digits);
+                    return PickDigits(history, now);
                 case ChallengeMode.Quiz:
                 case ChallengeMode.Vocabulary:
-                    var questions = mode == ChallengeMode.Quiz ? QuizQuestions : VocabularyQuestions;
+                    var questions = mode == ChallengeMode.Quiz ? quizzes : words;
                     var question = questions[Random.Next(questions.Length)];
-                    return new Round(mode, question.Prompt, question.Answer,
+                    return new Round(mode, question.Key, question.Prompt, question.Answer,
                         options: question.Options.OrderBy(option => Random.Next()).ToArray());
                 case ChallengeMode.Poetry:
-                    var poem = Poems[Random.Next(Poems.Length)];
+                    var poem = poems[Random.Next(poems.Length)];
                     var recallFirstLine = Random.Next(2) == 0;
-                    return new Round(mode, poem.Source,
+                    return new Round(mode, poem.Key, poem.Source,
                         recallFirstLine ? poem.FirstLine : poem.Answer,
                         alternateAnswer: recallFirstLine ? poem.TraditionalFirstLine : poem.TraditionalAnswer,
                         poem: poem, recallFirstLine: recallFirstLine);
                 default:
                     throw new ArgumentOutOfRangeException("mode");
             }
+        }
+
+        private static Round PickDigits(QuestionHistory history, DateTime now)
+        {
+            const int sixDigitCount = 1000000;
+            int first = Random.Next(sixDigitCount);
+            for (int offset = 0; offset < sixDigitCount; offset++)
+            {
+                string digits = ((first + offset) % sixDigitCount).ToString("D6", CultureInfo.InvariantCulture);
+                if (IsFresh("digits:" + digits, history, now))
+                    return MakeDigits(digits);
+            }
+
+            // Keep a fresh challenge available even if every six-digit sequence was shown.
+            for (long value = sixDigitCount; ; value++)
+            {
+                string digits = value.ToString(CultureInfo.InvariantCulture);
+                if (IsFresh("digits:" + digits, history, now))
+                    return MakeDigits(digits);
+            }
+        }
+
+        private static Round MakeDigits(string digits)
+        {
+            return new Round(ChallengeMode.Digits, "digits:" + digits,
+                string.Join("  ", digits.Select(digit => digit.ToString())), digits);
+        }
+
+        private static bool IsFresh(string key, QuestionHistory history, DateTime now)
+        {
+            return history == null || !history.HasSeen(key, now);
         }
 
         public static bool TryComplete(IWin32Window owner, ChallengeMode mode, Action<Form> register = null)
@@ -105,7 +154,7 @@ namespace BreakReminder
 
         public static bool TryComplete(IWin32Window owner, Round round, Action<Form> register = null,
             bool practice = false, Func<bool> onEmergency = null, Action<bool> onFirstQuizAnswer = null,
-            Func<bool> canShow = null)
+            Func<bool> canShow = null, Action onShown = null)
         {
             if (round == null) throw new ArgumentNullException("round");
             using (var dialog = new ChallengeForm(round, practice, onEmergency, onFirstQuizAnswer, owner))
@@ -113,6 +162,7 @@ namespace BreakReminder
                 if (owner == null) dialog.StartPosition = FormStartPosition.CenterScreen;
                 if (register != null) register(dialog);
                 if (canShow != null && !canShow()) return false;
+                if (onShown != null) dialog.Shown += delegate { if (dialog.Visible) onShown(); };
                 return dialog.ShowDialog(owner) == DialogResult.OK;
             }
         }
@@ -120,6 +170,7 @@ namespace BreakReminder
         internal sealed class Round
         {
             public ChallengeMode Mode { get; private set; }
+            public string Key { get; private set; }
             public string Preview { get; private set; }
             internal readonly string Answer;
             internal readonly string AlternateAnswer;
@@ -127,10 +178,11 @@ namespace BreakReminder
             internal readonly Poem Poem;
             internal readonly bool RecallFirstLine;
 
-            internal Round(ChallengeMode mode, string preview, string answer, string[] options = null,
+            internal Round(ChallengeMode mode, string key, string preview, string answer, string[] options = null,
                 string alternateAnswer = null, Poem poem = null, bool recallFirstLine = false)
             {
                 Mode = mode;
+                Key = key;
                 Preview = preview;
                 Answer = answer;
                 Options = options;
@@ -142,12 +194,14 @@ namespace BreakReminder
 
         private sealed class Question
         {
+            public readonly string Key;
             public readonly string Prompt;
             public readonly string Answer;
             public readonly string[] Options;
 
-            public Question(string prompt, string answer, string other1, string other2)
+            public Question(string id, string prompt, string answer, string other1, string other2)
             {
+                Key = "question:" + id;
                 Prompt = prompt;
                 Answer = answer;
                 Options = new[] { answer, other1, other2 };
@@ -156,6 +210,7 @@ namespace BreakReminder
 
         internal sealed class Poem
         {
+            public readonly string Key;
             public readonly string Source;
             public readonly string FirstLine;
             public readonly string TraditionalFirstLine;
@@ -166,6 +221,7 @@ namespace BreakReminder
             public Poem(string source, string firstLine, string traditionalFirstLine, string answer, string traditionalAnswer,
                 string explanation)
             {
+                Key = "poem:" + firstLine + "|" + answer;
                 Source = source;
                 FirstLine = firstLine;
                 TraditionalFirstLine = traditionalFirstLine;
@@ -293,7 +349,7 @@ namespace BreakReminder
                 switch (mode)
                 {
                     case ChallengeMode.Digits:
-                        prompt.Text = "请输入下方的 6 位数字。";
+                        prompt.Text = "请输入下方的 " + answer.Length + " 位数字。";
                         detail.Text = round.Preview;
                         ActiveControl = input;
                         break;

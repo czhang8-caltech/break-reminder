@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.0.0")]
 
 namespace BreakReminder
 {
@@ -64,6 +64,7 @@ namespace BreakReminder
         private readonly DeferralPolicy deferrals = new DeferralPolicy();
         private readonly EmergencyExitLimit emergencyExits = new EmergencyExitLimit();
         private readonly QuizStreak quiz = new QuizStreak();
+        private readonly QuestionHistory questionHistory = new QuestionHistory();
         private readonly MeetingProtection meeting = new MeetingProtection();
         private readonly ActivityLog activity = new ActivityLog();
         private readonly CountdownStore countdown = new CountdownStore();
@@ -243,6 +244,8 @@ namespace BreakReminder
                 menuText += Environment.NewLine + "有退出额度暂不能跨重启保存";
             if (quiz.PersistenceProblem)
                 menuText += Environment.NewLine + "答题连胜待保存";
+            if (questionHistory.PersistenceProblem)
+                menuText += Environment.NewLine + "出题记录暂不能跨重启保存";
             if (countdownSaveFailed)
                 menuText += Environment.NewLine + "剩余计时待保存";
             if (categoryPersistenceProblem)
@@ -424,7 +427,7 @@ namespace BreakReminder
         private void DisplayRest()
         {
             if (restChallenge == null)
-                restChallenge = DeferralChallenge.Pick(preferences.Challenge);
+                restChallenge = DeferralChallenge.Pick(preferences.Challenge, questionHistory);
             Screen[] screens = Screen.AllScreens.OrderBy(s => s.DeviceName, StringComparer.Ordinal).ToArray();
             string layout = string.Join("|", screens.Select(screen => screen.DeviceName + screen.Bounds));
             if (layout != displayLayout)
@@ -478,11 +481,22 @@ namespace BreakReminder
 
         private void UpdateOverlayActions(OverlayForm overlay, bool answering = false)
         {
-            overlay.UpdateActions(restChallenge.Preview, challengeCompleted, deferrals.Remaining,
+            overlay.UpdateActions(ChallengeTitle(restChallenge.Mode), challengeCompleted, deferrals.Remaining,
                 emergencyExits.Remaining(preferences.EmergencyDailyLimit), answering, GetQuizSummary());
             bool enabled = preferences.StandingGoal > 0;
             overlay.UpdateStanding(enabled && standing.ShouldSuggest(DateTime.Today, preferences.StandingGoal),
                 enabled && standing.NextStanding);
+        }
+
+        private static string ChallengeTitle(ChallengeMode mode)
+        {
+            switch (mode)
+            {
+                case ChallengeMode.Quiz: return "趣味问答";
+                case ChallengeMode.Vocabulary: return "英语单词";
+                case ChallengeMode.Poetry: return "古诗闪记";
+                default: return "随机数字";
+            }
         }
 
         private string GetQuizSummary()
@@ -554,23 +568,30 @@ namespace BreakReminder
 
         private void StartChallenge()
         {
-            if (schedule.Phase != Phase.Rest || restDialogOpen || restChallenge == null || !CanPresentRest())
+            if (schedule.Phase != Phase.Rest || restDialogOpen || displayLayout == null || restChallenge == null || !CanPresentRest())
                 return;
-            if (challengeCompleted)
-                restChallenge = DeferralChallenge.Pick(preferences.Challenge);
             var round = restChallenge;
             foreach (OverlayForm overlay in overlays)
                 UpdateOverlayActions(overlay, true);
-            bool passed = RunRestDialog(delegate
+            RunRestDialog(delegate
             {
-                return DeferralChallenge.TryComplete(FindOverlayOwner(), round,
-                    delegate(Form form) { restDialog = form; }, true, TryEmergencyClose, quiz.Record, CanPresentRest);
+                bool shown = false;
+                bool passed = DeferralChallenge.TryComplete(FindOverlayOwner(), round,
+                    delegate(Form form) { restDialog = form; }, true, TryEmergencyClose, quiz.Record, CanPresentRest,
+                    delegate
+                    {
+                        shown = true;
+                        questionHistory.RecordShown(round.Key, DateTime.UtcNow);
+                    });
+                if (schedule.Phase == Phase.Rest && restChallenge == round)
+                {
+                    if (passed && CanPresentRest())
+                        challengeCompleted = true;
+                    if (shown)
+                        restChallenge = null;
+                }
+                return passed;
             }, true);
-            if (passed && schedule.Phase == Phase.Rest && restChallenge == round && !IsSystemOrDevicePaused())
-            {
-                challengeCompleted = true;
-                Refresh(false);
-            }
         }
 
         private bool TryEmergencyClose()

@@ -83,6 +83,7 @@ namespace BreakReminder
                 CheckDeferralLimit();
                 CheckEmergencyLimit();
                 CheckQuizStreak();
+                CheckQuestionHistory();
                 CheckActivityLog();
                 CheckCategoryCatalog();
                 CheckStandingTracker();
@@ -823,6 +824,69 @@ namespace BreakReminder
                     File.Delete(path);
             }
             Console.WriteLine("Quiz: local streak persistence, reset, and best record passed.");
+        }
+
+        private static void CheckQuestionHistory()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-" + Guid.NewGuid() + ".xml");
+            DateTime now = new DateTime(2026, 12, 21, 13, 0, 0, DateTimeKind.Utc);
+            try
+            {
+                var history = new QuestionHistory(path);
+                string firstQuiz = null;
+                foreach (ChallengeMode mode in new[] { ChallengeMode.Quiz, ChallengeMode.Vocabulary, ChallengeMode.Poetry })
+                {
+                    int exposed = 0;
+                    while (true)
+                    {
+                        var round = DeferralChallenge.Pick(mode, history, now);
+                        Assert(!history.HasSeen(round.Key, now), "The picker returned a question seen in the last three months.");
+                        if (round.Mode != mode)
+                            break;
+                        if (firstQuiz == null)
+                            firstQuiz = round.Key;
+                        history.RecordShown(round.Key, now);
+                        exposed++;
+                        Assert(exposed <= 200, "A finite question bank did not fall back after exhaustion.");
+                    }
+                    Assert(exposed >= (mode == ChallengeMode.Quiz ? 37 : 4), "The app drained an unexpectedly small question bank.");
+                }
+
+                history = new QuestionHistory(path);
+                var digits = DeferralChallenge.Pick(ChallengeMode.Mixed, history, now);
+                Assert(digits.Mode == ChallengeMode.Digits && !history.HasSeen(digits.Key, now),
+                    "Mixed mode failed to fall back to a fresh digit string after a restart.");
+                history.RecordShown(digits.Key, now);
+                var next = DeferralChallenge.Pick(ChallengeMode.Digits, new QuestionHistory(path), now);
+                Assert(digits.Key != next.Key, "A previously shown number sequence returned after restarting.");
+
+                DateTime eligible = now.AddMonths(3);
+                history.RecordShown(firstQuiz, now.AddDays(1));
+                Assert(history.HasSeen(firstQuiz, eligible.AddTicks(-1)) && !history.HasSeen(firstQuiz, eligible),
+                    "A repeated view extended the window or the calendar-month expiry is wrong.");
+                Assert(DeferralChallenge.Pick(ChallengeMode.Quiz, history, eligible).Mode == ChallengeMode.Quiz,
+                    "Expired questions did not return to their preferred bank.");
+
+                bool shown = false;
+                bool registered = false;
+                bool passed = DeferralChallenge.TryComplete(null, next,
+                    delegate(Form form) { registered = !form.Visible; },
+                    canShow: delegate { return false; }, onShown: delegate { shown = true; });
+                Assert(registered && !passed && !shown && !history.HasSeen(next.Key, now),
+                    "A challenge blocked by meeting protection was marked as shown.");
+
+                File.WriteAllText(path, "<invalid history");
+                var damaged = new QuestionHistory(path);
+                damaged.RecordShown(digits.Key, now);
+                Assert(damaged.PersistenceProblem && damaged.HasSeen(digits.Key, now) && File.ReadAllText(path) == "<invalid history",
+                    "A damaged history was overwritten or stopped in-memory duplicate protection.");
+                Console.WriteLine("Challenges: fresh picks, expanded quiz bank, exhaustion fallback, restart, expiry, and blocked-dialog guard passed.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
         }
 
         private static void CheckCountdownCheckpoint()
