@@ -18,6 +18,7 @@ namespace BreakReminder
         private readonly Label title;
         private readonly Label clock;
         private readonly Label instructions;
+        private readonly string restInstructions;
         private readonly Label preview;
         private readonly Label deferrals;
         private readonly Label quizSummary;
@@ -33,6 +34,7 @@ namespace BreakReminder
         private double fraction = 1;
         private bool showLater;
         private bool showStanding;
+        private bool emphasizeRecord;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr window);
@@ -55,9 +57,12 @@ namespace BreakReminder
             DoubleBuffered = true;
 
             title = MakeLabel("起身休息", Accent, "休息提醒");
+            title.Name = "RestOverlayTitle";
             clock = MakeLabel("", Foreground, "休息剩余时间");
-            instructions = MakeLabel("站起来走动一下\n看向远处，保持 20 秒\n喝几口水" +
-                (hasRecord ? "\n结束后可从托盘记录运动和饮水" : ""), Foreground, null);
+            restInstructions = "站起来走动一下\n看向远处，保持 20 秒\n喝几口水" +
+                (hasRecord ? "\n结束后可从托盘记录运动和饮水" : "");
+            instructions = MakeLabel(restInstructions, Foreground, null);
+            instructions.Name = "RestInstructions";
             preview = MakeLabel("", Foreground, "休息挑战");
             preview.BackColor = Color.FromArgb(26, 48, 54);
             preview.Padding = new Padding(6, 0, 6, 0);
@@ -67,10 +72,12 @@ namespace BreakReminder
             progress = new Panel { BackColor = Accent };
             track.Controls.Add(progress);
             later = MakeButton("稍后 5 分钟", false, snooze);
+            later.Name = "PostponeRest";
             later.Visible = false;
-            later.AccessibleDescription = "本次挑战完成且普通推迟仍有额度时可用";
+            later.AccessibleDescription = "完成挑战及必填记录，且仍有普通推迟额度时可用";
             challenge = MakeButton("开始挑战", true, beginChallenge);
             record = MakeButton("记录刚才的工作", false, recordActivity ?? delegate { });
+            record.Name = "RecordWork";
             record.Visible = hasRecord;
             emergency = new LinkLabel
             {
@@ -110,14 +117,19 @@ namespace BreakReminder
             var button = new Button
             {
                 Text = caption, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
-                ForeColor = filled ? Background : Foreground,
-                BackColor = filled ? Accent : Background
+                UseVisualStyleBackColor = false
             };
-            button.FlatAppearance.BorderColor = filled ? Accent : Muted;
-            button.FlatAppearance.MouseOverBackColor = filled ? Color.FromArgb(185, 246, 221) : Color.FromArgb(37, 63, 65);
-            button.UseVisualStyleBackColor = false;
+            SetButtonEmphasis(button, filled);
             button.Click += delegate { click(); };
             return button;
+        }
+
+        private static void SetButtonEmphasis(Button button, bool filled)
+        {
+            button.ForeColor = filled ? Background : Foreground;
+            button.BackColor = filled ? Accent : Background;
+            button.FlatAppearance.BorderColor = filled ? Accent : Muted;
+            button.FlatAppearance.MouseOverBackColor = filled ? Color.FromArgb(185, 246, 221) : Color.FromArgb(37, 63, 65);
         }
 
         public void UpdateTime(double seconds, int totalSeconds)
@@ -142,12 +154,23 @@ namespace BreakReminder
         }
 
         public void UpdateActions(string previewText, bool completed, int ordinaryRemaining, int emergencyRemaining,
-            bool answering = false, string quiz = "")
+            bool answering = false, string quiz = "", bool workNotePending = false, bool restElapsed = false)
         {
+            bool needsWorkNote = hasRecord && workNotePending;
+            bool waitingForNote = needsWorkNote && restElapsed;
+            SetText(title, waitingForNote ? "休息时间已到" : "起身休息");
+            SetText(instructions, waitingForNote ? "保存刚才的工作简记，即可返回桌面" : restInstructions);
+            SetText(record, waitingForNote ? "记录后返回桌面" : "记录刚才的工作");
+            if (emphasizeRecord != needsWorkNote)
+            {
+                emphasizeRecord = needsWorkNote;
+                SetButtonEmphasis(record, emphasizeRecord);
+                SetButtonEmphasis(challenge, !emphasizeRecord);
+            }
             SetText(preview, answering ? "正在作答…" : previewText);
             SetText(challenge, completed ? "再来一题" : "开始挑战");
             challenge.Enabled = !answering;
-            bool canPostpone = DeferralPolicy.CanUse(completed, ordinaryRemaining);
+            bool canPostpone = !needsWorkNote && DeferralPolicy.CanUse(completed, ordinaryRemaining);
             if (showLater != canPostpone)
             {
                 showLater = canPostpone;
@@ -155,9 +178,12 @@ namespace BreakReminder
                 Arrange();
             }
             later.Enabled = canPostpone && !answering;
-            SetText(deferrals, ordinaryRemaining > 0
-                ? "普通推迟剩余 " + ordinaryRemaining + " 次 · " + (completed ? "可以继续休息或推迟" : "完成挑战后可用")
-                : "本轮普通推迟已用完 · 倒计时结束后自动恢复");
+            if (needsWorkNote)
+                SetText(deferrals, waitingForNote ? "用一句话写下刚才做了什么" : "本轮工作简记必填");
+            else
+                SetText(deferrals, ordinaryRemaining > 0
+                    ? "普通推迟剩余 " + ordinaryRemaining + " 次 · " + (completed ? "可以继续休息或推迟" : "完成挑战后可用")
+                    : "本轮普通推迟已用完 · 倒计时结束后自动恢复");
             SetText(quizSummary, quiz);
             SetText(emergency, emergencyRemaining > 0
                 ? "Esc 紧急退出 · 今日剩余 " + emergencyRemaining + " 次"

@@ -11,6 +11,7 @@ namespace BreakReminder
         public int WorkMinutes { get; set; }
         public DateTime ManualPauseUntil { get; set; }
         public ActivityEntry Block { get; set; }
+        public Guid WorkNoteBlockId { get; set; }
     }
 
     internal sealed class CountdownStore
@@ -38,13 +39,18 @@ namespace BreakReminder
                         return null;
                     double seconds = XmlConvert.ToDouble(reader.GetAttribute("seconds"));
                     int workMinutes = XmlConvert.ToInt32(reader.GetAttribute("workMinutes"));
-                    if (double.IsNaN(seconds) || seconds <= 0 || seconds > 60 * Preferences.MaxWorkMinutes ||
+                    Guid workNoteBlockId = Guid.Empty;
+                    if (phase != Phase.Work)
+                        Guid.TryParseExact(reader.GetAttribute("workNoteBlockId"), "D", out workNoteBlockId);
+                    bool waitingForWorkNote = phase == Phase.Rest && workNoteBlockId != Guid.Empty;
+                    if (double.IsNaN(seconds) || seconds < 0 || (seconds == 0 && !waitingForWorkNote) ||
+                        seconds > 60 * Preferences.MaxWorkMinutes ||
                         workMinutes < 1 || workMinutes > Preferences.MaxWorkMinutes)
                         return null;
                     return new CountdownCheckpoint
                     {
                         Phase = phase, SecondsLeft = seconds, WorkMinutes = workMinutes,
-                        ManualPauseUntil = ReadPause(reader), Block = ReadBlock(reader)
+                        ManualPauseUntil = ReadPause(reader), Block = ReadBlock(reader), WorkNoteBlockId = workNoteBlockId
                     };
                 }
             }
@@ -93,6 +99,8 @@ namespace BreakReminder
                     writer.WriteAttributeString("seconds", XmlConvert.ToString(state.SecondsLeft));
                     writer.WriteAttributeString("workMinutes", XmlConvert.ToString(state.WorkMinutes));
                     writer.WriteAttributeString("manualPauseTicks", XmlConvert.ToString(state.ManualPauseUntil.Ticks));
+                    if (state.Phase != Phase.Work && state.WorkNoteBlockId != Guid.Empty)
+                        writer.WriteAttributeString("workNoteBlockId", state.WorkNoteBlockId.ToString("D"));
                     if (state.Block != null)
                     {
                         writer.WriteAttributeString("blockId", state.Block.Id.ToString("D"));

@@ -28,13 +28,18 @@ namespace BreakReminder
                 SecondsLeft = Math.Min(SecondsLeft, RestSeconds);
         }
 
-        public void Advance(double seconds, bool paused)
+        public void Advance(double seconds, bool paused, bool holdRestCompletion = false)
         {
             if (paused || seconds <= 0)
                 return;
             SecondsLeft -= seconds;
             if (SecondsLeft > 0)
                 return;
+            if (Phase == Phase.Rest && holdRestCompletion)
+            {
+                SecondsLeft = 0;
+                return;
+            }
             if (Phase == Phase.Rest)
                 Finish();
             else

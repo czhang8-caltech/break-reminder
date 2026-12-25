@@ -46,6 +46,7 @@ namespace BreakReminder
     {
         private readonly ActivityEntry draft;
         private readonly int defaultCupMilliliters;
+        private readonly bool requireWorkNote;
         private readonly ComboBox category;
         private readonly TextBox note;
         private const int WaterUnrecorded = 0;
@@ -81,10 +82,11 @@ namespace BreakReminder
         }
 
         public ActivityEditor(ActivityEntry draft, int defaultCupMilliliters, ActivityEditorMode mode,
-            IEnumerable<string> categories = null)
+            IEnumerable<string> categories = null, bool requireWorkNote = false)
         {
             this.draft = draft.Copy();
             this.defaultCupMilliliters = defaultCupMilliliters;
+            this.requireWorkNote = requireWorkNote && mode == ActivityEditorMode.WorkOnly;
             SuspendLayout();
             string titleText = mode == ActivityEditorMode.WorkOnly ? "刚才做了什么" :
                 mode == ActivityEditorMode.RestOnly ? "刚才怎么休息的" : "补记工作与休息";
@@ -118,7 +120,10 @@ namespace BreakReminder
             int row = 0;
             Label title = AddHeading(layout, titleText, row++, new Padding(3, 0, 3, 12));
             var headings = new System.Collections.Generic.List<Label>();
-            validation = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Visible = false };
+            validation = new Label
+            {
+                Name = "ActivityValidation", AutoSize = true, Anchor = AnchorStyles.Left, Visible = false
+            };
 
             if (mode != ActivityEditorMode.RestOnly)
             {
@@ -132,13 +137,16 @@ namespace BreakReminder
                 };
                 category.Items.AddRange((categories ?? CategoryCatalog.DefaultChoices).ToArray());
                 category.Text = draft.Category ?? "";
-                AddField(layout, "分类 (&C)", category, row++);
+                AddField(layout, this.requireWorkNote ? "分类（可选） (&C)" : "分类 (&C)", category, row++);
 
                 note = new TextBox
                 {
-                    Name = "ActivityNote", AccessibleName = "工作简记", Text = draft.Note ?? ""
+                    Name = "ActivityNote", AccessibleName = this.requireWorkNote ? "工作简记（必填）" : "工作简记",
+                    Text = draft.Note ?? ""
                 };
-                AddField(layout, "简记 (&N)", note, row++);
+                AddField(layout, this.requireWorkNote ? "简记（必填） (&N)" : "简记 (&N)", note, row++);
+                if (this.requireWorkNote)
+                    AddHeading(layout, "用一句话记下刚才做了什么。", row++, new Padding(3, 1, 3, 4));
                 category.TextChanged += ClearValidation;
                 note.TextChanged += ClearValidation;
             }
@@ -266,6 +274,8 @@ namespace BreakReminder
             CancelButton = cancel;
             Controls.Add(body);
             Controls.Add(footer);
+            if (this.requireWorkNote)
+                ActiveControl = note;
             ReminderTheme.Apply(this, save);
             title.Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
             foreach (Label heading in headings)
@@ -371,6 +381,13 @@ namespace BreakReminder
             }
 
             ActivityEntry entry = CaptureDraft();
+            if (requireWorkNote && string.IsNullOrWhiteSpace(entry.Note))
+            {
+                validation.Text = "请先写一句刚才做了什么。";
+                validation.Visible = true;
+                note.Focus();
+                return;
+            }
             if (category != null && (!ValidateText(entry.Category, category, "分类") ||
                     !ValidateText(entry.Note, note, "简记")))
                 return;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -75,6 +76,7 @@ namespace BreakReminder
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSchedule();
+                CheckWorkNoteFlow();
                 CheckInputIdle();
                 CheckMeetingProtection();
                 CheckSettings();
@@ -135,7 +137,15 @@ namespace BreakReminder
             Expect(schedule, Phase.Work, 4200);
             schedule.StartRest();
             Expect(schedule, Phase.Rest, 300);
-            Console.WriteLine("Schedule: defaults, pause/resume, completion, snooze, and reconfiguration passed.");
+            schedule.Advance(310, false, holdRestCompletion: true);
+            Expect(schedule, Phase.Rest, 0);
+            schedule.Advance(200, false, holdRestCompletion: true);
+            Expect(schedule, Phase.Rest, 0);
+            schedule.Advance(0.25, true);
+            Expect(schedule, Phase.Rest, 0);
+            schedule.Advance(0.25, false);
+            Expect(schedule, Phase.Work, 4200);
+            Console.WriteLine("Schedule: defaults, pause/resume, snooze, reconfiguration, and work-note gate passed.");
         }
 
         private static void Expect(BreakSchedule schedule, Phase phase, double seconds)
@@ -143,6 +153,70 @@ namespace BreakReminder
             Assert(schedule.Phase == phase && schedule.SecondsLeft == seconds,
                 string.Format("Expected {0} with {1} seconds, got {2} with {3} seconds.",
                     phase, seconds, schedule.Phase, schedule.SecondsLeft));
+        }
+
+        private static void CheckWorkNoteFlow()
+        {
+            string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Verify-flow-" + Guid.NewGuid());
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var schedule = new BreakSchedule(50, 3);
+                var diary = new ActivityLog(Path.Combine(directory, "activity.xml"));
+                var countdown = new CountdownStore(Path.Combine(directory, "countdown.xml"));
+                var deferrals = new DeferralPolicy(Path.Combine(directory, "deferral.xml"));
+                // Exercise the app state without starting its tray, device monitor, or window loop.
+                Type type = typeof(ReminderApp);
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var app = (ReminderApp)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+                var fields = new Dictionary<string, object>
+                {
+                    { "schedule", schedule }, { "preferences", new Preferences { StandingGoal = 0 } },
+                    { "clock", System.Diagnostics.Stopwatch.StartNew() }, { "meeting", new MeetingProtection() },
+                    { "activity", diary }, { "countdown", countdown }, { "deferrals", deferrals },
+                    { "standing", new StandingTracker(Path.Combine(directory, "standing.xml")) },
+                    { "unsavedActivity", new Dictionary<Guid, ActivityEntry>() }
+                };
+                foreach (var field in fields)
+                    type.GetField(field.Key, flags).SetValue(app, field.Value);
+                var advance = (Action<double>)Delegate.CreateDelegate(typeof(Action<double>), app, type.GetMethod("AdvanceSchedule", flags));
+                var save = (Action<ActivityEntry>)Delegate.CreateDelegate(typeof(Action<ActivityEntry>), app, type.GetMethod("SaveActivity", flags));
+
+                advance(3000);
+                ActivityEntry block = diary.ReadAll().Single();
+                Expect(schedule, Phase.Rest, 180);
+                Assert(countdown.Load().WorkNoteBlockId == block.Id, "Work expiry did not persist the exact block requiring a note.");
+                type.GetMethod("Snooze", flags).Invoke(app, null);
+                Assert(deferrals.Remaining == 3, "A missing note consumed a postponement allowance.");
+                Expect(schedule, Phase.Rest, 180);
+                advance(180);
+                advance(45);
+                Expect(schedule, Phase.Rest, 0);
+
+                ActivityEntry unrelated = block.Copy();
+                unrelated.Id = Guid.NewGuid();
+                unrelated.Note = "another work block";
+                save(unrelated);
+                advance(1);
+                Expect(schedule, Phase.Rest, 0);
+                block.Note = "completed work block";
+                save(block);
+                advance(0.25);
+                Expect(schedule, Phase.Work, 3000);
+                ActivityEntry finished = diary.ReadAll().Single(entry => entry.Id == block.Id);
+                Assert(finished.RestCompleted && finished.Note == block.Note && finished.ActiveSeconds == 3000,
+                    "Returning to work lost the required note or changed its work duration.");
+                schedule.StartRest();
+                advance(180);
+                Expect(schedule, Phase.Work, 3000);
+                Console.WriteLine("Work-note flow: exact block, persisted wait, denied postponement, and normal/manual completion passed.");
+            }
+            finally
+            {
+                foreach (string name in new[] { "activity.xml", "activity.xml.lock", "countdown.xml", "deferral.xml", "standing.xml" })
+                    File.Delete(Path.Combine(directory, name));
+                Directory.Delete(directory);
+            }
         }
 
         private static void CheckInputIdle()
@@ -584,7 +658,8 @@ namespace BreakReminder
                 };
 
                 ActivityEntry worked;
-                using (var edit = new ActivityEditor(entry, 300, ActivityEditorMode.WorkOnly, new[] { "科研学习", "Verify Saved Category" }))
+                using (var edit = new ActivityEditor(entry, 300, ActivityEditorMode.WorkOnly,
+                    new[] { "科研学习", "Verify Saved Category" }, requireWorkNote: true))
                 {
                     LayOutHiddenWindow(edit, hiddenParent, dpi);
                     Assert(edit.Controls.Find("MovementMinutes", true).Length == 0 &&
@@ -592,11 +667,18 @@ namespace BreakReminder
                     var category = EditorControl<ComboBox>(edit, "ActivityCategory");
                     Assert(category.Items.Contains("Verify Saved Category"), "The editor ignored manually saved categories.");
                     category.Text = "科研学习";
-                    EditorControl<TextBox>(edit, "ActivityNote").Text = "刚才完成的工作";
+                    var note = EditorControl<TextBox>(edit, "ActivityNote");
+                    note.Text = " \t\u3000";
+                    edit.AcceptButton.PerformClick();
+                    var validation = edit.Controls.Find("ActivityValidation", true).OfType<Label>().Single();
+                    Assert(edit.Result == null && validation.Visible,
+                        "The mandatory editor accepted whitespace instead of a work note.");
+                    category.Text = "";
+                    note.Text = "  刚才完成的工作  ";
                     edit.AcceptButton.PerformClick();
                     worked = edit.Result;
                     Assert(worked != null && worked.Id == entry.Id && worked.ActiveSeconds == 3000 &&
-                        worked.Category == "科研学习" && worked.Note == "刚才完成的工作" &&
+                        string.IsNullOrEmpty(worked.Category) && worked.Note == "刚才完成的工作" &&
                         worked.MovementMinutes == 2 && worked.MovementNote == "原有活动" &&
                         worked.WaterRecorded && worked.WaterAmount == 0.5m && worked.CupSizeMilliliters == 300,
                         "Saving work altered its original block or the existing rest information.");
@@ -917,7 +999,7 @@ namespace BreakReminder
                 var restored = new CountdownStore(path).Load();
                 Assert(restored != null && restored.Phase == Phase.Work && restored.SecondsLeft == 2000.25 &&
                     restored.WorkMinutes == 50 && restored.ManualPauseUntil == DateTime.MaxValue &&
-                    restored.Block.Id == before.Id && restored.Block.ActiveSeconds == 1000,
+                    restored.Block.Id == before.Id && restored.Block.ActiveSeconds == 1000 && restored.WorkNoteBlockId == Guid.Empty,
                     "A restart lost working time, manual meeting pause, or current block identity.");
                 var schedule = new BreakSchedule(50, 3);
                 schedule.Resume(restored.Phase, restored.SecondsLeft);
@@ -942,6 +1024,18 @@ namespace BreakReminder
                 schedule.Resume(Phase.Rest, 80);
                 Assert(schedule.Phase == Phase.Snooze && schedule.SecondsLeft == 60,
                     "An already open rest would immediately restore a full-screen overlay on launch.");
+                store.Save(new CountdownCheckpoint
+                {
+                    Phase = Phase.Rest, SecondsLeft = 0, WorkMinutes = 50,
+                    Block = checkpointBlock, WorkNoteBlockId = before.Id
+                });
+                restored = new CountdownStore(path).Load();
+                Assert(restored != null && restored.Phase == Phase.Rest && restored.SecondsLeft == 0 && restored.WorkNoteBlockId == before.Id,
+                    "A finished rest lost its undischarged work-note gate after restart.");
+                schedule.Resume(restored.Phase, restored.SecondsLeft);
+                Expect(schedule, Phase.Snooze, 60);
+                store.Save(new CountdownCheckpoint { Phase = Phase.Rest, SecondsLeft = 0, WorkMinutes = 50 });
+                Assert(store.Load() == null, "A zero rest countdown without a work-note gate was accepted.");
                 File.WriteAllText(path, "<countdown version=\"1\" phase=\"Work\" seconds=\"NaN\" workMinutes=\"50\" />");
                 Assert(store.Load() == null && diary.ReadAll().Single().Note == before.Note,
                     "Malformed checkpoint was accepted or affected recorded history.");
@@ -1007,6 +1101,12 @@ namespace BreakReminder
                     Assert(!later.Enabled, label + " exposed normal postponement before an answer.");
                     overlay.UpdateActions("趣味问答 · 章鱼有几颗心脏？", true, 3, 3);
                     Assert(later.Enabled, label + " did not unlock normal postponement after an answer.");
+                    overlay.UpdateActions("趣味问答", true, 3, 3, workNotePending: true, restElapsed: true);
+                    var record = overlay.Controls.Find("RecordWork", false).OfType<Button>().Single();
+                    Assert(!later.Enabled && record.Text == "记录后返回桌面",
+                        label + " exposed postponement before recording or lacked the return-to-desktop action.");
+                    overlay.UpdateActions("趣味问答", true, 3, 3);
+                    Assert(later.Enabled, label + " did not restore ordinary postponement after saving the work note.");
                     overlay.UpdateStanding(true, false);
                     var standing = overlay.Controls.Find("PlanStanding", false).OfType<LinkLabel>().Single();
                     var prompt = overlay.Controls.OfType<Label>().Single(control => control.AccessibleName == "休息挑战");

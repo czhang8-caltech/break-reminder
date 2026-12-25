@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("起身休息")]
 [assembly: System.Reflection.AssemblyProduct("Break Reminder")]
 [assembly: System.Reflection.AssemblyDescription("多显示器休息提醒")]
-[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.0.0")]
 
 namespace BreakReminder
 {
@@ -74,6 +74,7 @@ namespace BreakReminder
         private Preferences preferences;
         private ActivityEntry currentBlock;
         private ActivityEntry mostRecentBlock;
+        private ActivityEntry requiredWorkRecord;
         private ActivityEntry pendingRestRecord;
         private ActivityEntry interruptedWorkDraft;
         private ActivityEntry interruptedRestDraft;
@@ -101,6 +102,11 @@ namespace BreakReminder
         private double nextCountdownCheckpoint;
         private bool exiting;
         private string displayLayout;
+
+        private bool WaitingForWorkNote
+        {
+            get { return requiredWorkRecord != null && string.IsNullOrWhiteSpace(requiredWorkRecord.Note); }
+        }
 
         public ReminderApp()
         {
@@ -186,8 +192,7 @@ namespace BreakReminder
             bool paused = devicePause || manualPause || sessionPause || inputPause || settingsOpen;
             if (schedule.Phase == Phase.Rest && (devicePause || sessionPause || manualPause))
                 InterruptRest(devicePause);
-            else if (restDialogOpen && restEditorMode == ActivityEditorMode.RestOnly &&
-                restDialog is ActivityEditor && (devicePause || sessionPause || manualPause))
+            else if (restDialogOpen && restDialog is ActivityEditor && (devicePause || sessionPause || manualPause))
                 InterruptRest(false);
 
             // Discard a discontinuity if Windows did not deliver a power notification.
@@ -207,7 +212,11 @@ namespace BreakReminder
             else if (countRestDuringDialog && schedule.Phase == Phase.Rest && !paused)
             {
                 foreach (OverlayForm overlay in overlays)
+                {
                     overlay.UpdateTime(schedule.SecondsLeft, schedule.RestSeconds);
+                    if (restDialog is ActivityEditor)
+                        UpdateOverlayActions(overlay);
+                }
             }
 
             string remaining = FormatTime(schedule.SecondsLeft);
@@ -227,7 +236,8 @@ namespace BreakReminder
             else if (inputPause)
                 status = "已暂停 · 键鼠无操作";
             else if (schedule.Phase == Phase.Rest)
-                status = "休息剩余 " + remaining;
+                status = WaitingForWorkNote && schedule.SecondsLeft <= 0
+                    ? "休息时间已到 · 等待工作记录" : "休息剩余 " + remaining;
             else
                 status = "距下次休息 " + remaining;
 
@@ -275,9 +285,10 @@ namespace BreakReminder
             standingItem.Checked = inWork ? standing.CurrentStanding : standing.NextStanding;
             recordRestItem.Available = restRecordReady;
             recordRestItem.Enabled = !devicePause && !sessionPause && !manualPause && !settingsOpen && !restDialogOpen;
-            editLastItem.Enabled = preferences.TrackActivity;
-            editLastItem.Text = interruptedWorkDraft != null || interruptedRestDraft != null
-                ? "继续填写活动记录…" : "补记最近一轮…";
+            editLastItem.Enabled = preferences.TrackActivity &&
+                (requiredWorkRecord == null || (!devicePause && !sessionPause && !manualPause));
+            editLastItem.Text = WaitingForWorkNote ? "记录刚才的工作…" :
+                interruptedWorkDraft != null || interruptedRestDraft != null ? "继续填写活动记录…" : "补记最近一轮…";
             if (advance && countdownDirty && now >= nextCountdownCheckpoint &&
                 (schedule.Phase != Phase.Rest || manualPause) && !restDialogOpen && overlays.Count == 0)
                 SaveCountdown();
@@ -319,6 +330,7 @@ namespace BreakReminder
         private void AdvanceSchedule(double seconds)
         {
             Phase before = schedule.Phase;
+            double previousSeconds = schedule.SecondsLeft;
             if (preferences.TrackActivity && before != Phase.Rest)
             {
                 DateTime now = DateTime.Now;
@@ -331,32 +343,44 @@ namespace BreakReminder
                 block.ActiveSeconds += Math.Min(seconds, schedule.SecondsLeft);
                 block.EndedAt = now;
             }
-            schedule.Advance(seconds, false);
-            countdownDirty = true;
+            schedule.Advance(seconds, false, holdRestCompletion: WaitingForWorkNote);
+            countdownDirty |= before != schedule.Phase || previousSeconds != schedule.SecondsLeft;
             if (before != Phase.Rest && schedule.Phase == Phase.Rest)
             {
-                if (before == Phase.Work && preferences.StandingGoal > 0)
-                    standing.CompleteWork(DateTime.Now);
+                if (before == Phase.Work)
+                {
+                    requiredWorkRecord = preferences.TrackActivity ? currentBlock : null;
+                    if (preferences.StandingGoal > 0)
+                        standing.CompleteWork(DateTime.Now);
+                }
                 meeting.BeginRestCheck(Stopwatch.GetTimestamp());
                 SaveCurrentBlock();
+                if (requiredWorkRecord != null)
+                    SaveCountdown();
             }
             else if (before == Phase.Rest && schedule.Phase == Phase.Work)
+                CompleteRest();
+            else if (before == Phase.Rest && previousSeconds > 0 && schedule.SecondsLeft <= 0 && WaitingForWorkNote)
+                SaveCountdown();
+        }
+
+        private void CompleteRest()
+        {
+            standing.StartNextWork(DateTime.Now);
+            deferrals.CompleteRest();
+            ResetChallenge();
+            if (restDialog != null && !restDialog.IsDisposed)
+                restDialog.DialogResult = DialogResult.Cancel;
+            if (preferences.TrackActivity)
             {
-                standing.StartNextWork(DateTime.Now);
-                deferrals.CompleteRest();
-                ResetChallenge();
-                if (restDialog != null && !restDialog.IsDisposed)
-                    restDialog.DialogResult = DialogResult.Cancel;
-                if (preferences.TrackActivity)
-                {
-                    var block = EnsureBlock();
-                    block.RestCompleted = true;
-                    SaveCurrentBlock();
-                    pendingRestRecord = block.Copy();
-                }
-                currentBlock = null;
-                RequestCountdownCheckpoint();
+                var block = WorkRecordForRest();
+                block.RestCompleted = true;
+                SaveActivity(block);
+                pendingRestRecord = block.Copy();
             }
+            currentBlock = null;
+            requiredWorkRecord = null;
+            RequestCountdownCheckpoint();
         }
 
         private bool RestoreCountdown()
@@ -369,28 +393,34 @@ namespace BreakReminder
                 return false;
 
             var block = checkpoint.Block;
-            if (preferences.TrackActivity && block != null)
+            if (preferences.TrackActivity && (block != null || checkpoint.WorkNoteBlockId != Guid.Empty))
             {
-                ActivityEntry saved = null;
-                try { saved = activity.ReadAll().FirstOrDefault(entry => entry.Id == block.Id); }
+                ActivityEntry[] entries = new ActivityEntry[0];
+                try { entries = activity.ReadAll(); }
                 catch (Exception ex)
                 {
                     if (!IsActivityFileError(ex))
                         throw;
                 }
+                var workRecord = entries.FirstOrDefault(entry => entry.Id == checkpoint.WorkNoteBlockId);
+                var saved = block == null ? null : entries.FirstOrDefault(entry => entry.Id == block.Id);
                 // A newer completed rest makes an older in-progress checkpoint obsolete.
-                if (saved != null && saved.RestCompleted)
+                if ((saved != null && saved.RestCompleted) || (workRecord != null && workRecord.RestCompleted))
                     return false;
-                var merged = CountdownStore.MergeBlock(block, saved);
-                if (merged.EndedAt.Date == DateTime.Today)
+                if (block != null)
                 {
-                    currentBlock = merged;
-                    mostRecentBlock = merged.Copy();
+                    var merged = CountdownStore.MergeBlock(block, saved);
+                    if (merged.Id == checkpoint.WorkNoteBlockId)
+                        workRecord = merged;
+                    if (merged.EndedAt.Date == DateTime.Today)
+                    {
+                        currentBlock = merged;
+                        mostRecentBlock = merged.Copy();
+                    }
+                    else if (merged.ActiveSeconds >= 1 && (saved == null || merged.ActiveSeconds > saved.ActiveSeconds))
+                        SaveActivity(merged);
                 }
-                else if (merged.ActiveSeconds >= 1 && (saved == null || merged.ActiveSeconds > saved.ActiveSeconds))
-                {
-                    SaveActivity(merged);
-                }
+                requiredWorkRecord = workRecord;
             }
             schedule.Resume(checkpoint.Phase, checkpoint.SecondsLeft);
             RequestCountdownCheckpoint();
@@ -410,7 +440,8 @@ namespace BreakReminder
                 countdown.Save(new CountdownCheckpoint
                 {
                     Phase = schedule.Phase, SecondsLeft = schedule.SecondsLeft,
-                    WorkMinutes = preferences.WorkMinutes, ManualPauseUntil = manualPauseUntil, Block = currentBlock
+                    WorkMinutes = preferences.WorkMinutes, ManualPauseUntil = manualPauseUntil, Block = currentBlock,
+                    WorkNoteBlockId = requiredWorkRecord == null ? Guid.Empty : requiredWorkRecord.Id
                 });
                 countdownDirty = false;
                 countdownSaveFailed = false;
@@ -482,7 +513,8 @@ namespace BreakReminder
         private void UpdateOverlayActions(OverlayForm overlay, bool answering = false)
         {
             overlay.UpdateActions(ChallengeTitle(restChallenge.Mode), challengeCompleted, deferrals.Remaining,
-                emergencyExits.Remaining(preferences.EmergencyDailyLimit), answering, GetQuizSummary());
+                emergencyExits.Remaining(preferences.EmergencyDailyLimit), answering, GetQuizSummary(),
+                workNotePending: WaitingForWorkNote, restElapsed: schedule.SecondsLeft <= 0);
             bool enabled = preferences.StandingGoal > 0;
             overlay.UpdateStanding(enabled && standing.ShouldSuggest(DateTime.Today, preferences.StandingGoal),
                 enabled && standing.NextStanding);
@@ -560,7 +592,7 @@ namespace BreakReminder
 
         private void Snooze()
         {
-            if (schedule.Phase != Phase.Rest || restDialogOpen || IsSystemOrDevicePaused())
+            if (schedule.Phase != Phase.Rest || restDialogOpen || WaitingForWorkNote || schedule.SecondsLeft <= 0 || IsSystemOrDevicePaused())
                 return;
             if (deferrals.TryUse(challengeCompleted))
                 RecordDeferral();
@@ -649,6 +681,12 @@ namespace BreakReminder
                 restDialog = null;
                 restDialogOpen = false;
                 countRestDuringDialog = false;
+                if (schedule.Phase == Phase.Rest && schedule.SecondsLeft <= 0 && !WaitingForWorkNote &&
+                    displayLayout != null && CanPresentRest())
+                {
+                    schedule.Finish();
+                    CompleteRest();
+                }
                 ResetElapsed();
                 Refresh(false);
             }
@@ -664,6 +702,13 @@ namespace BreakReminder
             return currentBlock;
         }
 
+        private ActivityEntry WorkRecordForRest()
+        {
+            if (requiredWorkRecord != null && (currentBlock == null || currentBlock.Id != requiredWorkRecord.Id))
+                return requiredWorkRecord;
+            return EnsureBlock();
+        }
+
         private void SaveCurrentBlock()
         {
             if (preferences.TrackActivity && currentBlock != null)
@@ -672,11 +717,15 @@ namespace BreakReminder
 
         private void SaveActivity(ActivityEntry entry)
         {
+            if (currentBlock != null && currentBlock.Id == entry.Id)
+                currentBlock = entry;
             var snapshot = entry.Copy();
             if (mostRecentBlock == null || mostRecentBlock.EndedAt <= snapshot.EndedAt || mostRecentBlock.Id == snapshot.Id)
                 mostRecentBlock = snapshot;
             if (pendingRestRecord != null && pendingRestRecord.Id == snapshot.Id)
                 pendingRestRecord = snapshot;
+            if (requiredWorkRecord != null && requiredWorkRecord.Id == snapshot.Id)
+                requiredWorkRecord = snapshot;
             unsavedActivity[snapshot.Id] = snapshot;
             FlushActivity();
         }
@@ -729,8 +778,9 @@ namespace BreakReminder
             if (!preferences.TrackActivity || schedule.Phase != Phase.Rest || restDialogOpen ||
                 displayLayout == null || !CanPresentRest())
                 return;
-            var block = EnsureBlock();
-            RunRestDialog(delegate { return ShowActivityEditor(block, FindOverlayOwner(), ActivityEditorMode.WorkOnly); });
+            var block = WorkRecordForRest();
+            RunRestDialog(delegate { return ShowActivityEditor(block, FindOverlayOwner(), ActivityEditorMode.WorkOnly); },
+                keepCounting: WaitingForWorkNote);
         }
 
         private void EditCompletedRest()
@@ -749,6 +799,12 @@ namespace BreakReminder
             if (schedule.Phase == Phase.Rest)
             {
                 EditCurrentBlock();
+                return;
+            }
+            if (requiredWorkRecord != null)
+            {
+                if (!IsSystemOrDevicePaused())
+                    RunRestDialog(delegate { return ShowActivityEditor(WorkRecordForRest(), null, ActivityEditorMode.WorkOnly); });
                 return;
             }
             RunTrayDialog(delegate
@@ -845,15 +901,16 @@ namespace BreakReminder
                     categoryPersistenceProblem = true;
                 }
             }
-            using (var editor = new ActivityEditor(initial, preferences.CupMilliliters, mode, choices))
+            bool requireNote = mode == ActivityEditorMode.WorkOnly && requiredWorkRecord != null && requiredWorkRecord.Id == entry.Id;
+            using (var editor = new ActivityEditor(initial, preferences.CupMilliliters, mode, choices, requireNote))
             {
                 if (restDialogOpen)
                 {
                     restDialog = editor;
                     restEditorMode = mode;
-                    if (mode == ActivityEditorMode.WorkOnly)
+                    if (mode == ActivityEditorMode.WorkOnly && schedule.Phase == Phase.Rest)
                         editor.EmergencyExit = TryEmergencyClose;
-                    if (mode == ActivityEditorMode.RestOnly ? IsSystemOrDevicePaused() : !CanPresentRest())
+                    if (schedule.Phase == Phase.Rest ? !CanPresentRest() : IsSystemOrDevicePaused())
                         return false;
                 }
                 if (editor.ShowDialog(owner) != DialogResult.OK || editor.Result == null)
@@ -875,8 +932,6 @@ namespace BreakReminder
                         categoryPersistenceProblem = true;
                     }
                 }
-                if (currentBlock != null && currentBlock.Id == edited.Id)
-                    currentBlock = edited;
                 SaveActivity(edited);
                 if (editWork && interruptedWorkDraft != null && interruptedWorkDraft.Id == edited.Id)
                     interruptedWorkDraft = null;
@@ -961,6 +1016,7 @@ namespace BreakReminder
                         if (currentBlock != null && currentBlock.ActiveSeconds >= 1)
                             SaveCurrentBlock();
                         currentBlock = null;
+                        requiredWorkRecord = null;
                         pendingRestRecord = null;
                     }
                     preferences = next;
